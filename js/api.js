@@ -209,6 +209,32 @@
     return res;
   }
 
+  async function getBacklog(opts = {}) {
+    const limit = Number(opts.limit || 200);
+    const scope = String(opts.scope || "").trim();
+    let syncWarning = "";
+    let syncResult = null;
+
+    if (opts.forceSync) {
+      try {
+        const sr = await syncModule("backlog");
+        syncResult = sr?.results?.backlog || null;
+        if (syncResult && syncResult.ok === false) {
+          syncWarning = syncResult.error || "Backlog API sync failed (showing cached Sheet data).";
+        }
+      } catch (err) {
+        syncWarning = err?.message || "Backlog API sync failed (showing cached Sheet data).";
+      }
+    }
+
+    const res = await jsonpCall("backlog", { limit, scope });
+    if (res && typeof res === "object" && syncWarning) {
+      res.syncWarning = syncWarning;
+      res.syncResult = syncResult;
+    }
+    return res;
+  }
+
   window.PortalApp = window.PortalApp || {};
   window.PortalApp.EFP = {
     getRemoteConfigStatus,
@@ -220,6 +246,7 @@
     getSyncHealth,
     syncModule,
     getStatusItems,
-    getNewTasks
+    getNewTasks,
+    getBacklog
   };
 })();
