@@ -877,20 +877,29 @@ body{
 .payroll-row.payroll-overdue .slider:before{ background: #ffd1d1; }
 
 /* ===========================
-   Center: Recent + Tier 1 layout
+   Center: Recent + New Tasks half-tile layout
    =========================== */
 
 .center-widgets-row{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  margin-top: 14px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+  align-items: start;
   width: 100%;
 }
 .center-widget-slot{
-  flex: 1 1 320px;
-  min-width: 260px;
+  min-width: 0;
+}
+.center-widget-slot .recent-tasks,
+.center-widget-slot .newTasksWidget{
+  margin: 0;
+  width: 100%;
+}
+@media (max-width: 680px){
+  .center-widgets-row{
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ===========================
@@ -1561,10 +1570,19 @@ body{
 }
 
 /* ============================================================================
- * Current Tasks Tile Widget (Landing Page)
+ * Current Tasks / New Tasks Tile Widget (Landing Page)
  * ============================================================================ */
 .currentTasksWidget{
   margin-top: 18px;
+}
+
+.newTasksWidget{
+  margin: 0;
+}
+
+.newTasksWidget .ct-grid{
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
 }
 
 .ct-head{
