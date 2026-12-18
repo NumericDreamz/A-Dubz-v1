@@ -9,13 +9,13 @@
   <title>A-Dubz v1</title>
 
   <link rel="icon" href="favicon.ico" />
-  <link rel="stylesheet" href="css/styles.css?v=20261218_02" />
+  <link rel="stylesheet" href="css/styles.css?v=20261218_04" />
   <link rel="stylesheet" href="css/nav.css?v=20260219_01" />
 
   <script src="js/config.js?v=20261218_01" defer></script>
   <script src="js/storage.js?v=20261218_01" defer></script>
   <script src="js/persistence.js?v=20261218_01" defer></script>
-  <script src="js/api.js?v=20261218_02" defer></script>
+  <script src="js/api.js?v=20261218_04" defer></script>
   <script src="js/authPrompt.js?v=20261218_03" defer></script>
 
   <script src="js/widgets/monthly.js?v=20260208_1" defer></script>
@@ -23,9 +23,10 @@
   <script src="js/widgets/daily.js?v=20261218_02" defer></script>
   <script src="js/widgets/recentTasks.js?v=20260208_1" defer></script>
   <script src="js/widgets/newTasks.js?v=20261218_02" defer></script>
+  <script src="js/widgets/backlog.js?v=20261218_04" defer></script>
   <script src="js/widgets/statusMini.js?v=20261218_01" defer></script>
 
-  <script src="js/app.js?v=20261218_02" defer></script>
+  <script src="js/app.js?v=20261218_04" defer></script>
 </head>
 
 <body>
@@ -74,6 +75,9 @@
         <div id="recent-tasks-slot" class="center-widget-slot"></div>
         <div id="new-tasks-slot" class="center-widget-slot"></div>
       </div>
+
+      <!-- BACKLOG MODULE (above Status Monitor) -->
+      <section id="backlogWidget" class="widget backlogWidget" aria-label="Backlog"></section>
 
       <!-- STATUS MONITOR MINI (Down & Reduced only) -->
       <section id="statusMiniWidget" class="widget statusMiniWidget" aria-label="Status Monitor summary">

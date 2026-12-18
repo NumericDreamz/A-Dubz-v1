@@ -1,6 +1,6 @@
 /* sw.js - A-Dubz v1 PWA */
 const CACHE_PREFIX = "adubz-v1-cache-";
-const CACHE_NAME = CACHE_PREFIX + "v3";
+const CACHE_NAME = CACHE_PREFIX + "v4";
 const CORE = ["./", "./index.html", "./manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
