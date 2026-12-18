@@ -1906,3 +1906,173 @@ button.ct-tile:hover{
     gap: 10px;
   }
 }
+
+/* ============================================================================
+ * A-Dubz v1 Collapsible 200 / 19 Backlog Widget (above Status Monitor)
+ * ============================================================================ */
+#backlogWidget.backlogWidget{
+  margin-bottom: 14px;
+}
+
+.blw-headBar{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.blw-headLeft{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.blw-scopeToggle{
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  gap: 4px;
+}
+
+.blw-scopeBtn{
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.blw-scopeBtn:hover{
+  color: var(--text);
+}
+
+.blw-scopeBtn.is-active{
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.blw-headActions{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.blw-summaryRow{
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+
+.blw-donutBtn{
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  width: 156px;
+  height: 156px;
+  margin: 0 auto;
+  transition: transform 0.14s ease;
+}
+
+.blw-donutBtn:hover{
+  transform: scale(1.03);
+}
+
+.blw-legendRow.is-clickable{
+  appearance: none;
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 4px 8px;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: 14px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.blw-legendRow.is-clickable:hover{
+  background: var(--panel2);
+  border-color: var(--border);
+}
+
+.blw-legendRow.is-clickable.is-active{
+  background: var(--panel2);
+  border-color: #3b82f6;
+}
+
+.blw-legendPct{
+  opacity: 0.9;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.blw-listWrap{
+  margin-top: 12px;
+  display: none;
+}
+
+.blw-listWrap.is-open{
+  display: block;
+}
+
+.blw-notesList{
+  display: grid;
+  gap: 6px;
+}
+
+.blw-noteItem{
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border);
+}
+
+:root[data-theme="light"] .blw-noteItem{
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.blw-noteMeta{
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.blw-noteText{
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 600px){
+  .blw-summaryRow{
+    grid-template-columns: 1fr;
+  }
+  .blw-donutBtn{
+    width: 140px;
+    height: 140px;
+  }
+}
