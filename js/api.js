@@ -184,6 +184,31 @@
     return res;
   }
 
+  async function getNewTasks(opts = {}) {
+    const limit = Number(opts.limit || 100);
+    let syncWarning = "";
+    let syncResult = null;
+
+    if (opts.forceSync) {
+      try {
+        const sr = await syncModule("newTasks");
+        syncResult = sr?.results?.newTasks || null;
+        if (syncResult && syncResult.ok === false) {
+          syncWarning = syncResult.error || "New Tasks API sync failed (showing cached Sheet data).";
+        }
+      } catch (err) {
+        syncWarning = err?.message || "New Tasks API sync failed (showing cached Sheet data).";
+      }
+    }
+
+    const res = await jsonpCall("new_tasks", { limit });
+    if (res && typeof res === "object" && syncWarning) {
+      res.syncWarning = syncWarning;
+      res.syncResult = syncResult;
+    }
+    return res;
+  }
+
   window.PortalApp = window.PortalApp || {};
   window.PortalApp.EFP = {
     getRemoteConfigStatus,
@@ -194,6 +219,7 @@
     probeOData,
     getSyncHealth,
     syncModule,
-    getStatusItems
+    getStatusItems,
+    getNewTasks
   };
 })();
