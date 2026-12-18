@@ -30,9 +30,7 @@
     title: "Daily",
     toggles: [
       { id: "check_hazards", label: "Check for new Hazards" },
-      { id: "review_work_orders", label: "Review Work Orders" },
-      { id: "check_workday", label: "Check Workday" },
-      { id: "update_backlog", label: "Update Backlog" }
+      { id: "check_workday", label: "Check Workday" }
     ]
   };
 

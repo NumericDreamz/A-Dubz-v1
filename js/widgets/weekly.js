@@ -42,7 +42,6 @@
   const STORAGE_KEY = "portal_metrics_weekly_v2";
 
   const TASK_PAYROLL_ID  = "payroll";
-  const TASK_SCHEDULE_ID = "make_next_week_schedule";
   const TASK_BACKLOG_ID  = "update_backlog";
 
   const DONE_AT_SUFFIX = "__doneAt";
@@ -50,9 +49,8 @@
   const defaultConfig = {
     title: "Weekly",
     tasks: [
-      { id: TASK_PAYROLL_ID,  label: "Payroll",                shortLabel: "Payroll" },
-      { id: TASK_SCHEDULE_ID, label: "Make next week’s schedule", shortLabel: "Schedule" },
-      { id: TASK_BACKLOG_ID,  label: "Update Backlog",           shortLabel: "Backlog" }
+      { id: TASK_PAYROLL_ID, label: "Submit Time",    shortLabel: "Submit Time" },
+      { id: TASK_BACKLOG_ID, label: "Update Backlog", shortLabel: "Backlog" }
     ]
   };
 
@@ -135,27 +133,7 @@
   }
 
   function payrollOverdueStart(payrollWed) {
-    const d = addDays(payrollWed, 1); // Thursday 00:00
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }
-
-  // Schedule targets NEXT week (Monday start)
-  function targetWeekMonday(now) {
-    return addDays(mondayOfWeek(now), 7);
-  }
-
-  // For target week Monday:
-  // available Wednesday before: Monday - 5 days @ 00:00
-  // overdue Saturday before:   Monday - 2 days @ 00:00
-  function scheduleAvailableStart(targetMonday) {
-    const d = addDays(targetMonday, -5);
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }
-
-  function scheduleOverdueStart(targetMonday) {
-    const d = addDays(targetMonday, -2);
+    const d = addDays(payrollWed, 4); // Sunday 00:00
     d.setHours(0, 0, 0, 0);
     return d;
   }
@@ -308,10 +286,10 @@
 
     const store = getStore();
 
-    // Build task list, but always ensure payroll exists (even if config overrides tasks)
+    // Build task list, but always ensure Submit Time exists (even if config overrides tasks)
     const baseTasks = (config.tasks || defaultConfig.tasks).slice();
     if (!baseTasks.some(t => t.id === TASK_PAYROLL_ID)) {
-      baseTasks.unshift({ id: TASK_PAYROLL_ID, label: "Payroll", shortLabel: "Payroll" });
+      baseTasks.unshift({ id: TASK_PAYROLL_ID, label: "Submit Time", shortLabel: "Submit Time" });
     }
 
     const cfg = {
@@ -365,55 +343,9 @@
         }
       }
 
-      /* ================= Schedule ================= */
-      const curTargetMon = targetWeekMonday(now);
-      const curTargetKey = dateKey(curTargetMon);
-
-      const prevTargetMon = addDays(curTargetMon, -7);
-      const prevTargetKey = dateKey(prevTargetMon);
-
-      const schedDef = cfg.tasks.find(t => t.id === TASK_SCHEDULE_ID) || defaultConfig.tasks[1];
-
-      const prevSchedExists = Object.prototype.hasOwnProperty.call(state, prevTargetKey);
-      const prevSchedDone = prevSchedExists ? !!state[prevTargetKey]?.[TASK_SCHEDULE_ID] : true;
-      const prevSchedIsOverdue = now >= scheduleOverdueStart(prevTargetMon);
-      const prevSchedExpired = prevSchedExists && prevSchedDone && isExpired(state, prevTargetKey, TASK_SCHEDULE_ID, nowMs);
-
-      let schedTargetMonToShow = null;
-
-      // If previous exists, overdue, and not done: show it angry.
-      // If done: show it collapsed until midnight, then let it vanish.
-      if (prevSchedExists && prevSchedIsOverdue && (!prevSchedDone || (prevSchedDone && !prevSchedExpired))) {
-        schedTargetMonToShow = prevTargetMon;
-      } else {
-        const avail = scheduleAvailableStart(curTargetMon);
-        const od = scheduleOverdueStart(curTargetMon);
-
-        // Only create the current schedule record once we're in its window.
-        const inAnyWindow = (now >= avail);
-        if (inAnyWindow) {
-          dirty = ensureTask(state, curTargetKey, TASK_SCHEDULE_ID) || dirty;
-
-          const curDone = !!state[curTargetKey]?.[TASK_SCHEDULE_ID];
-          if (curDone && !state[curTargetKey]?.[doneAtKey(TASK_SCHEDULE_ID)]) {
-            state[curTargetKey][doneAtKey(TASK_SCHEDULE_ID)] = nowMs;
-            dirty = true;
-          }
-
-          const curExpired = curDone && isExpired(state, curTargetKey, TASK_SCHEDULE_ID, nowMs);
-
-          const inPreDueWindow = (now >= avail && now < od); // Wed–Fri
-          const inOverdueWindow = (now >= od && (!curDone || (curDone && !curExpired))); // Sat+
-
-          if ((inPreDueWindow && (!curDone || (curDone && !curExpired))) || inOverdueWindow) {
-            schedTargetMonToShow = curTargetMon;
-          }
-        }
-      }
-
       /* ================= Backlog ================= */
       const backlogKey = dateKey(curWeekMon);
-      const blDef = cfg.tasks.find(t => t.id === TASK_BACKLOG_ID) || defaultConfig.tasks[2];
+      const blDef = cfg.tasks.find(t => t.id === TASK_BACKLOG_ID) || defaultConfig.tasks[1];
 
       const blShowStart = backlogShowStart(curWeekMon);
       const blHideStart = backlogHideStart(curWeekMon);
@@ -445,16 +377,6 @@
         if (!expired) rows.push(buildRow(payrollDef, key, "payroll-row"));
       }
 
-      // Schedule row
-      if (schedTargetMonToShow) {
-        const schedKey = dateKey(schedTargetMonToShow);
-        dirty = ensureTask(state, schedKey, TASK_SCHEDULE_ID) || dirty;
-
-        const done = !!state[schedKey]?.[TASK_SCHEDULE_ID];
-        const expired = done && isExpired(state, schedKey, TASK_SCHEDULE_ID, nowMs);
-        if (!expired) rows.push(buildRow(schedDef, schedKey, "weekly-row"));
-      }
-
       // Backlog row
       if (showBacklog) {
         rows.push(buildRow(blDef, backlogKey, "weekly-row"));
@@ -479,16 +401,6 @@
         const overdue = (now >= payrollOverdueStart(payrollWedToShow) && !done);
 
         const row = card.querySelector(`.toggle-row[data-task-id="${TASK_PAYROLL_ID}"][data-scope-key="${key}"]`);
-        if (row) setRowState(row, done, overdue);
-      }
-
-      // Schedule
-      if (schedTargetMonToShow) {
-        const schedKey = dateKey(schedTargetMonToShow);
-        const done = !!state[schedKey]?.[TASK_SCHEDULE_ID];
-        const overdue = (now >= scheduleOverdueStart(schedTargetMonToShow) && !done);
-
-        const row = card.querySelector(`.toggle-row[data-task-id="${TASK_SCHEDULE_ID}"][data-scope-key="${schedKey}"]`);
         if (row) setRowState(row, done, overdue);
       }
 
