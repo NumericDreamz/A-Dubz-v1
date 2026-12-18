@@ -20,6 +20,7 @@ var AppConfig = (function () {
     kv: "PortalStateKV",
     status: "statusMonitor",
     newTasks: "newTasks",
+    backlog: "backlogState",
     syncHealth: "syncHealth"
   };
 
@@ -930,6 +931,69 @@ var SheetStore = (function () {
     return { ok: true, columns: headers, items: items };
   }
 
+  function readBacklog(limit, scopeFilter) {
+    var sheet = AppConfig.getSpreadsheet().getSheetByName(AppConfig.SHEETS.backlog);
+    if (!sheet) return { ok: true, columns: [], items: [], items200: [], items19: [] };
+
+    var values = sheet.getDataRange().getValues();
+    if (!values.length) return { ok: true, columns: [], items: [], items200: [], items19: [] };
+
+    var headers = values[0].map(function (c, i) {
+      var s = String(c || "").trim();
+      return s || ("col" + (i + 1));
+    });
+    if (values.length < 2) return { ok: true, columns: headers, items: [], items200: [], items19: [] };
+
+    var headersLower = headers.map(function (h) { return h.toLowerCase(); });
+    var taskCol = -1;
+    var descCol = -1;
+    ["task", "task #", "task#", "task number", "tasknumber", "task id", "taskid", "id", "#"].some(function (cand) {
+      var idx = headersLower.indexOf(cand);
+      if (idx !== -1) { taskCol = idx; return true; }
+      return false;
+    });
+    ["description", "desc", "details", "task description"].some(function (cand) {
+      var idx = headersLower.indexOf(cand);
+      if (idx !== -1) { descCol = idx; return true; }
+      return false;
+    });
+    if (taskCol === -1) taskCol = 0;
+    if (descCol === -1) descCol = 1;
+
+    var max = Math.min(values.length - 1, Math.max(1, limit || 200));
+    var items200 = [];
+    var items19 = [];
+    for (var r = 1; r < values.length; r++) {
+      var row = values[r] || [];
+      var hasAny = row.some(function (cell) { return String(cell !== null && cell !== undefined ? cell : "").trim() !== ""; });
+      if (!hasAny) continue;
+
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        obj[headers[c]] = toDisplayValue(row[c]);
+      }
+      obj.task = String(row[taskCol] !== null && row[taskCol] !== undefined ? row[taskCol] : "").trim();
+      obj.description = String(row[descCol] !== null && row[descCol] !== undefined ? row[descCol] : "").trim();
+
+      var scope = String(obj.Scope || obj.scope || "").trim();
+      if (scope === "19") {
+        if (items19.length < max) items19.push(obj);
+      } else {
+        if (items200.length < max) items200.push(obj);
+      }
+    }
+
+    var reqScope = String(scopeFilter || "").trim();
+    var items = (reqScope === "19") ? items19 : items200;
+    return {
+      ok: true,
+      columns: headers,
+      items: items,
+      items200: items200,
+      items19: items19
+    };
+  }
+
   function replaceTableRows(sheetName, headers, rowArrays) {
     var lock = LockService.getScriptLock();
     if (!lock.tryLock(15000)) {
@@ -971,6 +1035,7 @@ var SheetStore = (function () {
     patchKvState: patchKvState,
     readStatusMonitor: readStatusMonitor,
     readNewTasks: readNewTasks,
+    readBacklog: readBacklog,
     replaceTableRows: replaceTableRows,
     replaceTableRowsIfChanged: replaceTableRowsIfChanged
   };
@@ -1070,22 +1135,18 @@ var EfpTaskHelpers = (function () {
 
   var EXCLUDED_DESC_PREFIXES = ["aci", "pdm", "mhm"];
 
-  function isReactiveNon200AreaCandidate(raw) {
+  function isReactiveTaskBase(raw) {
     var meta = (raw && raw.meta) || {};
     if (meta.isDeleted) return false;
 
     var o = (raw && raw.obj) ? raw.obj : (raw || {});
     var gp = o.gridproperties || {};
-    var ae = gp.assignedentity || {};
     var wo = gp.workorder || {};
 
     // Task Type != PM
     var oType = String(o.type || "").trim().toLowerCase();
     var woType = String(wo.type || "").trim().toLowerCase();
     if (oType === "pm" || (!oType && woType === "pm")) return false;
-
-    // Exclude Sublocations containing "200" (show ONLY non-200 tasks)
-    if (matchesSublocation200(o, ae)) return false;
 
     // Description does not start with ACI, PdM, or MHM (with optional building/area prefix)
     var desc = String(HttpClient.pick(o, ["description"]) || "").trim().toLowerCase();
@@ -1098,6 +1159,73 @@ var EfpTaskHelpers = (function () {
     }
 
     return true;
+  }
+
+  function isReactive200AreaCandidate(raw) {
+    if (!isReactiveTaskBase(raw)) return false;
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var ae = (o.gridproperties && o.gridproperties.assignedentity) || {};
+    return matchesSublocation200(o, ae);
+  }
+
+  function isReactiveNon200AreaCandidate(raw) {
+    if (!isReactiveTaskBase(raw)) return false;
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var ae = (o.gridproperties && o.gridproperties.assignedentity) || {};
+    return !matchesSublocation200(o, ae);
+  }
+
+  function fetchClosedTasksSince(sinceMs, opts) {
+    var o = opts || {};
+    var maxPages = o.maxPages || 5;
+    var extraFilter = String(o.extraFilter || "").trim();
+    var siteId = AppConfig.getSiteId();
+    var closedFilter = "(obj/siteid eq '" + siteId + "') and ((obj/status eq 'completed') or (obj/status eq 'closed') or (obj/status eq 'reviewed') or (obj/status eq 'canceled') or (obj/status eq 'canceled-reviewed'))";
+    var sinceIso = new Date(sinceMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+    var dateFilter = "obj/modifieddt ge " + sinceIso;
+
+    function runClosedQuery(filterExtra) {
+      return HttpClient.fetchODataTasks({
+        maxPages: maxPages,
+        singlePage: false,
+        top: 100,
+        siteFilter: closedFilter,
+        extraFilter: filterExtra || "",
+        orderBy: "obj/gridproperties/displayidnumber desc"
+      });
+    }
+
+    var combinedExtra = extraFilter ? ("(" + dateFilter + ") and (" + extraFilter + ")") : dateFilter;
+    var res = runClosedQuery(combinedExtra);
+    if (!res.ok && !res.authError && res.httpStatus === 400 && extraFilter) {
+      res = runClosedQuery(dateFilter);
+    }
+    if (!res.ok && !res.authError && res.httpStatus === 400) {
+      res = runClosedQuery("");
+    }
+    if (!res || !res.ok) {
+      var err = new Error((res && res.error) || "Closed tasks OData query failed.");
+      err.httpStatus = (res && res.httpStatus) || 0;
+      err.authError = Boolean(res && res.authError);
+      throw err;
+    }
+
+    var rows = Array.isArray(res.rows) ? res.rows : [];
+    var kept = [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i] || {};
+      if (r.meta && r.meta.isDeleted) continue;
+      var obj = (r && r.obj) ? r.obj : r;
+      var modTs = Date.parse(obj.modifieddt || "") || 0;
+      var compRaw = String(obj.completeddt || "").trim();
+      var compTs = Date.parse(compRaw) || 0;
+      var compHasTime = /T\d{2}:\d{2}/.test(compRaw);
+      var closedTs = Math.max(modTs, compHasTime ? compTs : 0) || compTs || Date.parse(obj.createddt || "") || 0;
+      if (closedTs >= sinceMs) {
+        kept.push(r);
+      }
+    }
+    return kept;
   }
 
   function summarizePromisedByDate(unallocatedParts) {
@@ -1302,7 +1430,10 @@ var EfpTaskHelpers = (function () {
   return {
     isClosedOrCanceled: isClosedOrCanceled,
     matchesSublocation200: matchesSublocation200,
+    isReactiveTaskBase: isReactiveTaskBase,
+    isReactive200AreaCandidate: isReactive200AreaCandidate,
     isReactiveNon200AreaCandidate: isReactiveNon200AreaCandidate,
+    fetchClosedTasksSince: fetchClosedTasksSince,
     getDailyResetStartMs: getDailyResetStartMs,
     getPeopleNameMap: getPeopleNameMap,
     evaluateTaskChildren: evaluateTaskChildren
@@ -1755,6 +1886,197 @@ var NewTasksSync = (function () {
 })();
 
 /* ============================================================================
+ * 6c. BacklogSync (200 Backlog + 19 Non-200 Backlog -> backlogState)
+ *    Same WEBZ v3 filters, split by Sublocation ("200" vs non-200 "19"):
+ *      - Open statuses (excludes Completed, Closed, Reviewed, Canceled, Canceled-Reviewed)
+ *        PLUS keeps tasks closed today since 06:00 AM CT flagged "complete"
+ *      - Task Type != PM
+ *      - Description does NOT start with ACI, PdM, or MHM
+ *      - Created BEFORE today's 06:00 AM CT window (today's tasks stay in New Tasks)
+ * ============================================================================ */
+var BacklogSync = (function () {
+  var MODULE_NAME = "backlog";
+  var HEADERS = [
+    "WO", "Task Number", "Description", "Task Type", "Created",
+    "Asset Description", "First Name", "Last Name", "Status",
+    "Asset ID", "Priority", "Site", "Sublocation", "Auto Status",
+    "Promised By Date", "Tech Notes", "Scope"
+  ];
+
+  function isCreatedBeforeDailyWindow(raw, dailyStartMs) {
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var gp = o.gridproperties || {};
+    var wo = gp.workorder || {};
+    var createdMs = Date.parse(o.createddt || wo.createddt || "") || 0;
+    return !createdMs || createdMs < dailyStartMs;
+  }
+
+  function sortOldestFirst(list) {
+    return list.slice().sort(function (a, b) {
+      var oa = (a && a.obj) ? a.obj : (a || {});
+      var ob = (b && b.obj) ? b.obj : (b || {});
+      var woa = (oa.gridproperties && oa.gridproperties.workorder) || {};
+      var wob = (ob.gridproperties && ob.gridproperties.workorder) || {};
+      var ta = Date.parse(oa.createddt || woa.createddt || "") || 0;
+      var tb = Date.parse(ob.createddt || wob.createddt || "") || 0;
+      if (ta !== tb) return ta - tb;
+      var na = Number(oa.displayid || (oa.gridproperties && oa.gridproperties.displayidnumber) || 0) || 0;
+      var nb = Number(ob.displayid || (ob.gridproperties && ob.gridproperties.displayidnumber) || 0) || 0;
+      return na - nb;
+    });
+  }
+
+  function mapBacklogItem(raw, evalRes, scopeLabel) {
+    var r = raw || {};
+    var o = (r.obj && typeof r.obj === "object") ? r.obj : r;
+    var gp = o.gridproperties || {};
+    var ae = gp.assignedentity || {};
+    var wo = gp.workorder || {};
+    var ev = evalRes || {};
+
+    var taskNum = HttpClient.pick(o, ["displayid"]) || HttpClient.pick(gp, ["displayidnumber"]) || HttpClient.pick(r, ["displayid", "id"]);
+    var woNum = HttpClient.pick(wo, ["displayidnumber"]) || HttpClient.pick(o, ["workorderid"]);
+    var statusText = [o.status || "", o.statusreason || ""].filter(function (s) { return String(s).trim() !== ""; }).join(" — ");
+    var taskType = String(HttpClient.pick(o, ["type"]) || HttpClient.pick(wo, ["type"]) || "").trim().toUpperCase();
+
+    return [
+      woNum,
+      taskNum,
+      HttpClient.pick(o, ["description"]),
+      taskType,
+      HttpClient.pick(o, ["createddt"]) || HttpClient.pick(wo, ["createddt"]),
+      HttpClient.pick(ae, ["description"]) || HttpClient.pick(ae, ["sublocationname"]),
+      HttpClient.pick(wo, ["requestorfirstname"]),
+      HttpClient.pick(wo, ["requestorlastname"]),
+      statusText || HttpClient.pick(wo, ["status"]),
+      HttpClient.pick(ae, ["secondaryid", "displayid"]),
+      HttpClient.pick(wo, ["priority"]) || HttpClient.pick(o, ["priority"]),
+      HttpClient.pick(gp, ["teamname", "teamdisplayid"]) || HttpClient.pick(r, ["partition_key"]),
+      HttpClient.pick(ae, ["sublocationname"]),
+      String(ev.autoStatus || ""),
+      String(ev.promisedByDate || ""),
+      String(ev.techNotesJson || ""),
+      scopeLabel
+    ];
+  }
+
+  function syncBacklog() {
+    var result;
+    try {
+      var res = HttpClient.fetchODataTasks({ maxPages: 15, top: 100, extraFilter: "obj/type ne 'pm'" });
+      if (!res.ok && !res.authError && res.httpStatus === 400) {
+        res = HttpClient.fetchODataTasks({ maxPages: 15, top: 100 });
+      }
+
+      if (!res.ok) {
+        result = res;
+      } else {
+        var nowMs = Date.now();
+        var dailyStartMs = EfpTaskHelpers.getDailyResetStartMs(new Date(nowMs));
+        var allRows = Array.isArray(res.rows) ? res.rows : [];
+
+        var openChosen = allRows.filter(function (t) {
+          return !EfpTaskHelpers.isClosedOrCanceled(t) &&
+                 EfpTaskHelpers.isReactiveTaskBase(t) &&
+                 isCreatedBeforeDailyWindow(t, dailyStartMs);
+        });
+
+        var closedToday = [];
+        try {
+          closedToday = EfpTaskHelpers.fetchClosedTasksSince(dailyStartMs, {
+            maxPages: 3,
+            extraFilter: "obj/type ne 'pm'"
+          }).filter(function (t) {
+            return EfpTaskHelpers.isReactiveTaskBase(t) && isCreatedBeforeDailyWindow(t, dailyStartMs);
+          });
+        } catch (_) {}
+
+        var combined200 = [];
+        var combined19 = [];
+        var seenIds = {};
+        openChosen.concat(closedToday).forEach(function (t) {
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var ae = (o.gridproperties && o.gridproperties.assignedentity) || {};
+          var tid = String(t.id || o.id || o.displayid || "").trim().toLowerCase();
+          if (!tid || seenIds[tid]) return;
+          seenIds[tid] = true;
+          if (EfpTaskHelpers.matchesSublocation200(o, ae)) {
+            combined200.push(t);
+          } else {
+            combined19.push(t);
+          }
+        });
+
+        combined200 = sortOldestFirst(combined200);
+        combined19 = sortOldestFirst(combined19);
+
+        var childUrls = [];
+        var urlByTaskId = {};
+        combined200.slice(0, 40).concat(combined19.slice(0, 40)).forEach(function (t) {
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var tid = String(t.id || o.id || "").trim();
+          if (!tid) return;
+          var key = tid.toLowerCase();
+          if (urlByTaskId[key]) return;
+          var cUrl = "https://api.ats.k8p.efactorypro.com/tasks/api/tasks/" + encodeURIComponent(tid) + "/children";
+          childUrls.push(cUrl);
+          urlByTaskId[key] = cUrl;
+        });
+
+        var childrenByUrl = childUrls.length ? HttpClient.fetchJsonBatch(childUrls) : {};
+        var peopleMap = childUrls.length ? EfpTaskHelpers.getPeopleNameMap() : {};
+
+        function buildGroupRows(list, scopeLabel) {
+          return list.map(function (t) {
+            var o = (t && t.obj) ? t.obj : (t || {});
+            var tid = String(t.id || o.id || "").trim().toLowerCase();
+            var cUrl = urlByTaskId[tid] || "";
+            var children = cUrl ? (childrenByUrl[cUrl] || null) : null;
+            var evalRes = EfpTaskHelpers.evaluateTaskChildren(t, children, nowMs, peopleMap);
+            return mapBacklogItem(t, evalRes, scopeLabel);
+          });
+        }
+
+        var rows200 = buildGroupRows(combined200, "200");
+        var rows19 = buildGroupRows(combined19, "19");
+        var rows = rows200.concat(rows19);
+
+        var writeRes = SheetStore.replaceTableRowsIfChanged(
+          AppConfig.SHEETS.backlog,
+          HEADERS,
+          rows,
+          "ADUBZ_LAST_BACKLOG_HASH",
+          rows
+        );
+        try { AppConfig.setProp("ADUBZ_LAST_BACKLOG_SYNC_MS", String(Date.now())); } catch (_) {}
+        result = {
+          ok: true,
+          httpStatus: res.httpStatus,
+          recordCount: rows.length,
+          count200: rows200.length,
+          count19: rows19.length,
+          fetchedCount: allRows.length,
+          pagesFetched: res.pagesFetched || 1,
+          skippedSheetWrite: Boolean(writeRes && writeRes.skippedSheetWrite)
+        };
+      }
+    } catch (err) {
+      result = {
+        ok: false,
+        httpStatus: (err && err.httpStatus) || 0,
+        authError: Boolean(err && err.authError),
+        error: String(err && err.message ? err.message : err)
+      };
+    }
+
+    try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
+    return result;
+  }
+
+  return { HEADERS: HEADERS, syncBacklog: syncBacklog };
+})();
+
+/* ============================================================================
  * 7. Router, Setup Helpers & Scheduled Trigger Entrypoints
  * ============================================================================ */
 function jsonOut(obj, callbackName) {
@@ -1807,6 +2129,11 @@ function doGet(e) {
     if (action === "new_tasks" || action === "newtasks") {
       var ntLimit = parseInt(String(p.limit || "200"), 10);
       return jsonOut(SheetStore.readNewTasks(ntLimit), cb);
+    }
+    if (action === "backlog") {
+      var blLimit = parseInt(String(p.limit || "200"), 10);
+      var blScope = String(p.scope || "").trim();
+      return jsonOut(SheetStore.readBacklog(blLimit, blScope), cb);
     }
     if (action === "sync_health") {
       return jsonOut({
@@ -1891,6 +2218,14 @@ function doPost(e) {
           results.newTasks = NewTasksSync.syncNewTasks();
         }
       }
+      if (target === "all" || target === "backlog") {
+        var lastBlMs = Number(AppConfig.getProp("ADUBZ_LAST_BACKLOG_SYNC_MS", "0")) || 0;
+        if (!forceSync && lastBlMs > 0 && (Date.now() - lastBlMs) < 45000) {
+          results.backlog = { ok: true, throttled: true, message: "Using recent sync (<45s ago)." };
+        } else {
+          results.backlog = BacklogSync.syncBacklog();
+        }
+      }
       return jsonOut({
         ok: true,
         tokenStatus: TokenService.getTokenStatus(),
@@ -1947,20 +2282,27 @@ function scheduledStatusSync(e) {
   }
 
   var statusRes = StatusSync.syncStatusMonitor();
+  var out = { statusMonitor: statusRes };
+
   var ntMinInterval = (activeWindow && !tokenStatus.isExpired) ? (5 * 60 * 1000) : (15 * 60 * 1000);
   var lastNtMs = Number(AppConfig.getProp("ADUBZ_LAST_NEW_TASKS_SYNC_MS", "0")) || 0;
   if (!isTrigger || !lastNtMs || (Date.now() - lastNtMs) >= ntMinInterval) {
-    return {
-      statusMonitor: statusRes,
-      newTasks: NewTasksSync.syncNewTasks()
-    };
+    out.newTasks = NewTasksSync.syncNewTasks();
   }
-  return statusRes;
+
+  var blMinInterval = (activeWindow && !tokenStatus.isExpired) ? (10 * 60 * 1000) : (15 * 60 * 1000);
+  var lastBlMs = Number(AppConfig.getProp("ADUBZ_LAST_BACKLOG_SYNC_MS", "0")) || 0;
+  if (!isTrigger || !lastBlMs || (Date.now() - lastBlMs) >= blMinInterval) {
+    out.backlog = BacklogSync.syncBacklog();
+  }
+
+  return out;
 }
 
 function scheduledSyncAll() {
   return {
     statusMonitor: StatusSync.syncStatusMonitor(),
-    newTasks: NewTasksSync.syncNewTasks()
+    newTasks: NewTasksSync.syncNewTasks(),
+    backlog: BacklogSync.syncBacklog()
   };
 }
