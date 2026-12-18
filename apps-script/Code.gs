@@ -148,18 +148,39 @@ var TokenService = (function () {
     return s.replace(/^Bearer\s+/i, "").trim();
   }
 
-  function decodeJwtExpMs(jwt) {
+  function decodeJwtPayload(jwt) {
     try {
       var parts = String(jwt || "").split(".");
-      if (parts.length !== 3) return 0;
+      if (parts.length !== 3) return null;
       var b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
       while (b64.length % 4) b64 += "=";
       var jsonStr = Utilities.newBlob(Utilities.base64Decode(b64)).getDataAsString();
-      var payload = JSON.parse(jsonStr);
-      return payload && payload.exp ? Number(payload.exp) * 1000 : 0;
+      return JSON.parse(jsonStr);
     } catch (_) {
-      return 0;
+      return null;
     }
+  }
+
+  function decodeJwtExpMs(jwt) {
+    var payload = decodeJwtPayload(jwt);
+    return payload && payload.exp ? Number(payload.exp) * 1000 : 0;
+  }
+
+  function getSafeClaims(jwt) {
+    var p = decodeJwtPayload(jwt);
+    if (!p || typeof p !== "object") return null;
+    var perms = Array.isArray(p.permissions) ? p.permissions : [];
+    return {
+      aud: p.aud || null,
+      azp: p.azp || null,
+      orgId: p.org_id || null,
+      tenant: p["https://efactorypro.com/tenant"] || null,
+      siteId: p["https://efactorypro.com/siteid"] || null,
+      roles: p["https://efactorypro.com/roles"] || null,
+      permCount: perms.length,
+      hasReadTask: perms.indexOf("read:task") !== -1,
+      hasReadWorkorder: perms.indexOf("read:workorder") !== -1
+    };
   }
 
   function setBearerToken(rawToken) {
@@ -199,6 +220,8 @@ var TokenService = (function () {
     }
 
     var isExpired = !hasToken || (remainingMs !== null && remainingMs <= 0);
+    var claims = hasToken ? getSafeClaims(token) : null;
+    var missingTenant = Boolean(hasToken && claims && !claims.tenant && !claims.orgId);
 
     return {
       hasToken: hasToken,
@@ -206,7 +229,9 @@ var TokenService = (function () {
       expiresAtIso: jwtExpMs > 0 ? new Date(jwtExpMs).toISOString() : null,
       ageHours: ageMs !== null ? Number((ageMs / 3600000).toFixed(2)) : null,
       expiresInHours: remainingMs !== null ? Number((remainingMs / 3600000).toFixed(2)) : null,
-      isExpired: isExpired
+      isExpired: isExpired,
+      missingTenant: missingTenant,
+      claims: claims
     };
   }
 
@@ -507,12 +532,18 @@ var HttpClient = (function () {
     var rows = res.rows || [];
     var sample = rows[0] || null;
     var sampleFlat = (sample && sample.obj && typeof sample.obj === "object") ? sample.obj : sample;
+    var unfilt = fetchODataTasks({ maxPages: 1, singlePage: true, top: 3, siteFilter: "", extraFilter: "", orderBy: "" });
     return {
       ok: true,
       httpStatus: res.httpStatus,
       requestUrl: res.requestUrl,
       rowCount: rows.length,
       odataCount: res.odataCount,
+      unfilteredOk: Boolean(unfilt && unfilt.ok),
+      unfilteredHttpStatus: unfilt ? unfilt.httpStatus : 0,
+      unfilteredODataCount: unfilt ? unfilt.odataCount : null,
+      unfilteredRowCount: (unfilt && unfilt.rows) ? unfilt.rows.length : 0,
+      unfilteredError: (unfilt && !unfilt.ok) ? unfilt.error : "",
       sampleKeys: sampleFlat ? Object.keys(sampleFlat).slice(0, 30) : [],
       sampleRow: sample
     };
@@ -1309,51 +1340,94 @@ var StatusSync = (function () {
     return (m && m[1]) ? m[1] : (label || HttpClient.pick(raw, ["sitedisplayid"]));
   }
 
-  function scoreTaskForStatus(task) {
-    var o = (task && task.obj) ? task.obj : (task || {});
+  function scoreTaskForStatus(rawTask) {
+    var o = (rawTask && rawTask.obj) ? rawTask.obj : (rawTask || {});
     var gp = o.gridproperties || {};
-    var mal = String(gp.malfunctiontype || "").toLowerCase();
-    var m = (mal === "down") ? 30 : (mal === "reduced" ? 20 : 0);
-    var ts = Date.parse(o.modifieddt || o.createddt || "") || 0;
-    return (m * 1e13) + ts;
+    var wo = gp.workorder || {};
+    var taskType = String(o.type || "").toLowerCase();
+    var woType = String(wo.type || "").toLowerCase();
+    var malf = String(gp.malfunctiontype || "").toLowerCase();
+    var score = 0;
+    if (malf === "down" || malf === "reduced") score += 100;
+    if (taskType && taskType !== "pm") score += 50;
+    if (woType && woType !== "mpro") score += 25;
+    var ts = Date.parse(o.modifieddt || o.createddt || wo.createddt || "") || 0;
+    return (score * 1e13) + ts;
   }
 
   function fetchOpenTasksByAssetId(assetRows) {
-    var ids = [];
-    var wanted = {};
-    for (var i = 0; i < assetRows.length; i++) {
-      var aid = String((assetRows[i] && assetRows[i].id) || "").trim();
-      if (aid && !wanted[aid.toLowerCase()]) {
-        wanted[aid.toLowerCase()] = aid;
-        ids.push(aid);
-      }
-    }
-    if (!ids.length) return {};
-
     var byAsset = {};
-    for (var start = 0; start < ids.length; start += 15) {
-      var chunk = ids.slice(start, start + 15);
-      var orFilter = chunk.map(function (id) {
-        return "(obj/assignedentityid eq '" + id + "')";
-      }).join(" or ");
-
-      var res = HttpClient.fetchODataTasks({
-        maxPages: 1,
-        singlePage: true,
-        top: 100,
-        extraFilter: orFilter
-      });
-      if (!res.ok || !Array.isArray(res.rows)) continue;
-
-      res.rows.forEach(function (t) {
-        var o = (t && t.obj) ? t.obj : (t || {});
-        var eid = String(o.assignedentityid || "").trim().toLowerCase();
-        if (!eid) return;
-        if (!byAsset[eid] || scoreTaskForStatus(t) > scoreTaskForStatus(byAsset[eid])) {
-          byAsset[eid] = t;
+    try {
+      var ids = [];
+      var wanted = {};
+      for (var i = 0; i < assetRows.length; i++) {
+        var aid = String((assetRows[i] && assetRows[i].id) || "").trim();
+        if (aid && !wanted[aid.toLowerCase()]) {
+          wanted[aid.toLowerCase()] = aid;
+          ids.push(aid);
         }
-      });
-    }
+      }
+      if (!ids.length) return byAsset;
+
+      var siteId = AppConfig.getSiteId();
+      var statusClauses = "(obj/status eq 'new') or (obj/status eq 'hold') or (obj/status eq 'in planning') or (obj/status eq 'in progress') or (obj/status eq 'ready for execution')";
+
+      for (var start = 0; start < ids.length; start += 25) {
+        var chunk = ids.slice(start, start + 25);
+        var idClauses = chunk.map(function (id) {
+          return "(obj/assignedentityid eq '" + id.replace(/'/g, "") + "')";
+        }).join(" or ");
+
+        var res = HttpClient.fetchODataTasks({
+          maxPages: 2,
+          top: 100,
+          siteFilter: "(obj/siteid eq '" + siteId + "') and (" + idClauses + ") and (" + statusClauses + ")",
+          orderBy: "obj/modifieddt desc"
+        });
+        if (!res || !res.ok || !Array.isArray(res.rows)) {
+          res = HttpClient.fetchODataTasks({
+            maxPages: 2,
+            top: 100,
+            siteFilter: "(obj/siteid eq '" + siteId + "') and (" + idClauses + ")",
+            orderBy: ""
+          });
+        }
+        if (!res || !res.ok || !Array.isArray(res.rows)) continue;
+
+        for (var j = 0; j < res.rows.length; j++) {
+          var t = res.rows[j];
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var eid = String(o.assignedentityid || o.affectedequipmentid || "").trim().toLowerCase();
+          if (!eid) continue;
+          if (!byAsset[eid] || scoreTaskForStatus(t) > scoreTaskForStatus(byAsset[eid])) {
+            byAsset[eid] = t;
+          }
+        }
+      }
+
+      // Fallback: if any Down/Reduced asset still lacked a direct match, scan active site tasks once
+      var hasMissing = ids.some(function (id) { return !byAsset[id.toLowerCase()]; });
+      if (hasMissing) {
+        var fallbackRes = HttpClient.fetchODataTasks({
+          maxPages: 2,
+          top: 100,
+          orderBy: "obj/modifieddt desc"
+        });
+        if (fallbackRes && fallbackRes.ok && Array.isArray(fallbackRes.rows)) {
+          for (var k = 0; k < fallbackRes.rows.length; k++) {
+            var ft = fallbackRes.rows[k];
+            var fo = (ft && ft.obj) ? ft.obj : (ft || {});
+            [fo.assignedentityid, fo.affectedequipmentid].forEach(function (cand) {
+              var ceid = String(cand || "").trim().toLowerCase();
+              if (!ceid || !wanted[ceid]) return;
+              if (!byAsset[ceid] || scoreTaskForStatus(ft) > scoreTaskForStatus(byAsset[ceid])) {
+                byAsset[ceid] = ft;
+              }
+            });
+          }
+        }
+      }
+    } catch (_) {}
     return byAsset;
   }
 
@@ -1382,6 +1456,8 @@ var StatusSync = (function () {
     }
 
     var notesParts = [];
+    var statusReason = String(HttpClient.pick(tObj, ["statusreason"]) || "").trim();
+    if (statusReason) notesParts.push(statusReason);
     if (a.waitingcount) notesParts.push("Waiting tasks: " + a.waitingcount);
     if (a.safetycount) notesParts.push("Safety: " + a.safetycount);
     if (a.regulatorycount) notesParts.push("Regulatory: " + a.regulatorycount);
