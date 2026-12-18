@@ -202,6 +202,10 @@
       el.textContent = `Token status: EXPIRED (set ${ts.ageHours ?? "?"}h ago). Click Sign In Prompt or paste a fresh 24h token.`;
       return;
     }
+    if (ts.missingTenant) {
+      el.textContent = `Token status: Missing tenant/org claim (WO details & New Tasks return 0 rows). Click Sign In Prompt to update your bookmarklet and refresh.`;
+      return;
+    }
     el.textContent = `Token status: Active (age ${ts.ageHours ?? 0}h, ~${ts.expiresInHours ?? 24}h remaining).`;
   }
 
