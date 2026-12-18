@@ -19,6 +19,7 @@ var AppConfig = (function () {
   var SHEETS = {
     kv: "PortalStateKV",
     status: "statusMonitor",
+    newTasks: "newTasks",
     syncHealth: "syncHealth"
   };
 
@@ -449,6 +450,57 @@ var HttpClient = (function () {
     });
   }
 
+  function fetchJsonBatch(urls, extraHeaders) {
+    var results = {};
+    var token = TokenService.getBearerToken();
+    if (!token || !Array.isArray(urls) || !urls.length) return results;
+
+    var baseHeaders = {
+      "Authorization": "Bearer " + token,
+      "Accept": "application/json, text/plain, */*",
+      "Origin": "https://work.efactorypro.com",
+      "Referer": "https://work.efactorypro.com/"
+    };
+    if (extraHeaders && typeof extraHeaders === "object") {
+      Object.keys(extraHeaders).forEach(function (k) { baseHeaders[k] = extraHeaders[k]; });
+    }
+
+    var chunkSize = 25;
+    for (var start = 0; start < urls.length; start += chunkSize) {
+      var slice = urls.slice(start, start + chunkSize);
+      var reqs = [];
+      var reqUrls = [];
+      for (var i = 0; i < slice.length; i++) {
+        var u = String(slice[i] || "").trim();
+        if (!u || !/^https:\/\/([a-z0-9-]+\.)*efactorypro\.com\//i.test(u)) continue;
+        reqs.push({
+          url: u,
+          method: "get",
+          headers: baseHeaders,
+          muteHttpExceptions: true,
+          followRedirects: true
+        });
+        reqUrls.push(u);
+      }
+      if (!reqs.length) continue;
+
+      try {
+        var responses = UrlFetchApp.fetchAll(reqs);
+        for (var j = 0; j < responses.length; j++) {
+          var res = responses[j];
+          var code = res.getResponseCode();
+          if (code >= 200 && code < 300) {
+            try {
+              results[reqUrls[j]] = JSON.parse(res.getContentText() || "{}");
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
+    return results;
+  }
+
   function probeOData() {
     var res = fetchODataTasks({ maxPages: 1, singlePage: true, top: 5 });
     if (!res.ok) return res;
@@ -469,6 +521,7 @@ var HttpClient = (function () {
   return {
     pick: pick,
     getJson: getJson,
+    fetchJsonBatch: fetchJsonBatch,
     fetchODataCollection: fetchODataCollection,
     fetchODataTasks: fetchODataTasks,
     fetchSiteAssets: fetchSiteAssets,
@@ -816,6 +869,36 @@ var SheetStore = (function () {
     return { ok: true, columns: headers, items: items };
   }
 
+  function readNewTasks(limit) {
+    var sheet = AppConfig.getSpreadsheet().getSheetByName(AppConfig.SHEETS.newTasks);
+    if (!sheet) return { ok: true, columns: [], items: [] };
+
+    var values = sheet.getDataRange().getValues();
+    if (!values.length) return { ok: true, columns: [], items: [] };
+
+    var headers = values[0].map(function (c, i) {
+      var s = String(c || "").trim();
+      return s || ("col" + (i + 1));
+    });
+    if (values.length < 2) return { ok: true, columns: headers, items: [] };
+
+    var max = Math.min(values.length - 1, Math.max(1, limit || 200));
+    var items = [];
+    for (var r = 1; r < values.length && items.length < max; r++) {
+      var row = values[r] || [];
+      var hasAny = row.some(function (cell) { return String(cell !== null && cell !== undefined ? cell : "").trim() !== ""; });
+      if (!hasAny) continue;
+
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        obj[headers[c]] = toDisplayValue(row[c]);
+      }
+      items.push(obj);
+    }
+
+    return { ok: true, columns: headers, items: items };
+  }
+
   function replaceTableRows(sheetName, headers, rowArrays) {
     var lock = LockService.getScriptLock();
     if (!lock.tryLock(15000)) {
@@ -856,8 +939,342 @@ var SheetStore = (function () {
     setKvState: setKvState,
     patchKvState: patchKvState,
     readStatusMonitor: readStatusMonitor,
+    readNewTasks: readNewTasks,
     replaceTableRows: replaceTableRows,
     replaceTableRowsIfChanged: replaceTableRowsIfChanged
+  };
+})();
+
+/* ============================================================================
+ * 5b. EfpTaskHelpers (shared status, non-200 filter, children evaluation)
+ * ============================================================================ */
+var EfpTaskHelpers = (function () {
+  var EXCLUDED_STATUSES = {
+    "closed": true,
+    "canceled": true,
+    "cancelled": true,
+    "reviewed": true,
+    "canceled-reviewed": true,
+    "cancelled-reviewed": true,
+    "canceledreviewed": true,
+    "cancelledreviewed": true,
+    "complete": true,
+    "completed": true
+  };
+
+  function isExcludedStatusValue(val) {
+    var s = String(val || "").trim().toLowerCase().replace(/\s*-\s*/g, "-");
+    if (!s) return false;
+    if (EXCLUDED_STATUSES[s]) return true;
+    var compact = s.replace(/[\s-]+/g, "");
+    return Boolean(EXCLUDED_STATUSES[compact]);
+  }
+
+  function isClosedOrCanceled(raw) {
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var gp = o.gridproperties || {};
+    var wo = gp.workorder || {};
+    return isExcludedStatusValue(o.status) || isExcludedStatusValue(wo.status);
+  }
+
+  function matchesSublocation200(o, ae) {
+    var subLoc = String(HttpClient.pick(ae, ["sublocationname"]) || "").trim();
+    if (subLoc) {
+      return subLoc.toLowerCase().indexOf("200") !== -1;
+    }
+    var assignedType = String(o.assignedentitytype || "").trim().toLowerCase();
+    if (assignedType === "sublocation") {
+      var fallbackLoc = String(HttpClient.pick(ae, ["description", "displayid", "secondaryid"]) || "").trim();
+      return fallbackLoc.toLowerCase().indexOf("200") !== -1;
+    }
+    return false;
+  }
+
+  function getPeopleNameMap() {
+    var cacheProp = "ADUBZ_PEOPLE_NAME_MAP_JSON";
+    var cacheTimeProp = "ADUBZ_PEOPLE_NAME_MAP_AT_MS";
+    var nowMs = Date.now();
+    try {
+      var cachedAt = Number(AppConfig.getProp(cacheTimeProp, "0")) || 0;
+      var cachedJson = AppConfig.getProp(cacheProp, "");
+      if (cachedJson && cachedAt > 0 && (nowMs - cachedAt) < 12 * 3600 * 1000) {
+        return JSON.parse(cachedJson);
+      }
+    } catch (_) {}
+
+    var map = {};
+    try {
+      var res = HttpClient.fetchODataCollection(
+        "https://api.ats.k8p.efactorypro.com/people/odata/peopleworkingfromcurrentsite",
+        { maxPages: 5, expand: "obj", top: 0, siteFilter: "", extraFilter: "", orderBy: "" }
+      );
+      if (res && res.ok && Array.isArray(res.rows) && res.rows.length) {
+        for (var i = 0; i < res.rows.length; i++) {
+          var r = res.rows[i] || {};
+          var o = (r.obj && typeof r.obj === "object") ? r.obj : r;
+          var id = String(o.id || r.id || "").trim().toLowerCase();
+          var fullName = [o.firstname || "", o.lastname || ""].map(function (s) { return String(s).trim(); }).filter(Boolean).join(" ");
+          if (id && fullName) {
+            map[id] = fullName;
+          }
+        }
+        try {
+          AppConfig.setProp(cacheProp, JSON.stringify(map));
+          AppConfig.setProp(cacheTimeProp, String(nowMs));
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return map;
+  }
+
+  function getDailyResetStartMs(nowDate) {
+    var now = nowDate || new Date();
+    var hour = parseInt(Utilities.formatDate(now, "America/Chicago", "HH"), 10);
+    // Daily window resets each morning at 06:00 AM America/Chicago
+    var targetDay = (hour < 6) ? new Date(now.getTime() - 86400000) : now;
+    var ymd = Utilities.formatDate(targetDay, "America/Chicago", "yyyy-MM-dd");
+    var offset = Utilities.formatDate(targetDay, "America/Chicago", "XXX");
+    return Date.parse(ymd + "T06:00:00" + offset) || 0;
+  }
+
+  var EXCLUDED_DESC_PREFIXES = ["aci", "pdm", "mhm"];
+
+  function isReactiveNon200AreaCandidate(raw) {
+    var meta = (raw && raw.meta) || {};
+    if (meta.isDeleted) return false;
+
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var gp = o.gridproperties || {};
+    var ae = gp.assignedentity || {};
+    var wo = gp.workorder || {};
+
+    // Task Type != PM
+    var oType = String(o.type || "").trim().toLowerCase();
+    var woType = String(wo.type || "").trim().toLowerCase();
+    if (oType === "pm" || (!oType && woType === "pm")) return false;
+
+    // Exclude Sublocations containing "200" (show ONLY non-200 tasks)
+    if (matchesSublocation200(o, ae)) return false;
+
+    // Description does not start with ACI, PdM, or MHM (with optional building/area prefix)
+    var desc = String(HttpClient.pick(o, ["description"]) || "").trim().toLowerCase();
+    var descNoSitePrefix = desc.replace(/^(?:0?56[0-9]|200)[\s_-]+/, "");
+    for (var i = 0; i < EXCLUDED_DESC_PREFIXES.length; i++) {
+      var pfx = EXCLUDED_DESC_PREFIXES[i];
+      if (desc.indexOf(pfx) === 0 || descNoSitePrefix.indexOf(pfx) === 0) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  function summarizePromisedByDate(unallocatedParts) {
+    if (!unallocatedParts || !unallocatedParts.length) return "";
+    var dates = [];
+    var seen = {};
+    var hasMissing = false;
+    for (var i = 0; i < unallocatedParts.length; i++) {
+      var raw = String((unallocatedParts[i] && unallocatedParts[i].promisedbydt) || "").trim();
+      var dateOnly = raw ? raw.slice(0, 10) : "";
+      if (!dateOnly) {
+        hasMissing = true;
+      } else if (!seen[dateOnly]) {
+        seen[dateOnly] = true;
+        dates.push(dateOnly);
+      }
+    }
+    dates.sort();
+    if (!dates.length) return "Awaiting PBD";
+    if (hasMissing) return dates.join(", ") + ", Awaiting PBD";
+    return dates.join(", ");
+  }
+
+  function extractTechNotes(ch, peopleMap) {
+    var notesArr = (ch && Array.isArray(ch.notes)) ? ch.notes : [];
+    if (!notesArr.length) return "";
+    var pMap = peopleMap || {};
+    var out = [];
+    for (var i = 0; i < notesArr.length; i++) {
+      var note = notesArr[i] || {};
+      if (note.meta && note.meta.isDeleted) continue;
+      var no = (note.obj && typeof note.obj === "object") ? note.obj : {};
+      var text = String(no.text || "").trim();
+      if (!text) continue;
+      var ts = Date.parse(no.createddt || no.modifieddt || "") || 0;
+      var dateStr = ts ? Utilities.formatDate(new Date(ts), "America/Chicago", "yyyy-MM-dd") : "";
+      var creatorId = String(no.createdby || no.modifiedby || "").trim().toLowerCase();
+      var author = creatorId && pMap[creatorId] ? pMap[creatorId] : "";
+      out.push({
+        id: "efp_" + String(note.id || no.id || i),
+        date: dateStr,
+        createdAt: ts,
+        author: author,
+        text: text,
+        source: "efp"
+      });
+    }
+    if (!out.length) return "";
+    out.sort(function (a, b) {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return (a.createdAt || 0) - (b.createdAt || 0);
+    });
+    if (out.length > 25) out = out.slice(out.length - 25);
+    var json = JSON.stringify(out);
+    while (json.length > 40000 && out.length > 1) {
+      out.shift();
+      json = JSON.stringify(out);
+    }
+    return json;
+  }
+
+  function extractOrderedParts(ch) {
+    var rawParts = (ch && Array.isArray(ch.partneeds)) ? ch.partneeds : [];
+    if (!rawParts.length) return "";
+    var out = [];
+    for (var i = 0; i < rawParts.length; i++) {
+      var pn = rawParts[i] || {};
+      if (pn.meta && pn.meta.isDeleted) continue;
+      var po = (pn.obj && typeof pn.obj === "object") ? pn.obj : {};
+      var pnStatus = String(po.status || "").trim().toLowerCase();
+      if (pnStatus === "canceled" || pnStatus === "cancelled") continue;
+      var qtyObj = (po.quantity && typeof po.quantity === "object") ? po.quantity : {};
+      var requested = Number(qtyObj.requested || 0) || 0;
+      if (requested <= 0) continue;
+
+      var allocs = Array.isArray(qtyObj.allocations) ? qtyObj.allocations : [];
+      var allocSum = 0;
+      for (var a = 0; a < allocs.length; a++) {
+        allocSum += Number((allocs[a] && allocs[a].quantity) || 0) || 0;
+      }
+      var issued = Number(qtyObj.issued || 0) || 0;
+      var covered = Math.max(allocSum, issued);
+      var pbdRaw = String(HttpClient.pick(po, ["promisedbydt"]) || "").trim();
+      var needRaw = String(HttpClient.pick(po, ["needbydt"]) || "").trim();
+      out.push({
+        displayId: String(HttpClient.pick(po, ["displayid"]) || "").trim(),
+        mfgPartNumber: String(HttpClient.pick(po, ["manufacturerpartnumber"]) || "").trim(),
+        manufacturer: String(HttpClient.pick(po, ["manufacturer"]) || "").trim(),
+        description: String(HttpClient.pick(po, ["description"]) || "").trim(),
+        requested: requested,
+        allocated: covered,
+        issued: issued,
+        status: pnStatus || "entered",
+        needByDate: needRaw ? needRaw.slice(0, 10) : "",
+        promisedByDate: pbdRaw ? pbdRaw.slice(0, 10) : ""
+      });
+    }
+    if (!out.length) return "";
+    var json = JSON.stringify(out);
+    while (json.length > 40000 && out.length > 1) {
+      out.pop();
+      json = JSON.stringify(out);
+    }
+    return json;
+  }
+
+  function evaluateTaskChildren(rawTask, children, nowMs, peopleMap) {
+    var ch = (children && typeof children === "object") ? children : null;
+    var techNotesJson = extractTechNotes(ch, peopleMap);
+    var partsJson = extractOrderedParts(ch);
+
+    if (isClosedOrCanceled(rawTask)) {
+      return { autoStatus: "complete", promisedByDate: "", techNotesJson: techNotesJson, partsJson: partsJson };
+    }
+
+    var o = (rawTask && rawTask.obj) ? rawTask.obj : (rawTask || {});
+    var gp = o.gridproperties || {};
+
+    var rawParts = (ch && Array.isArray(ch.partneeds)) ? ch.partneeds : [];
+    var activeParts = [];
+    var unallocatedParts = [];
+    for (var i = 0; i < rawParts.length; i++) {
+      var pn = rawParts[i] || {};
+      if (pn.meta && pn.meta.isDeleted) continue;
+      var po = (pn.obj && typeof pn.obj === "object") ? pn.obj : {};
+      var pnStatus = String(po.status || "").trim().toLowerCase();
+      if (pnStatus === "canceled" || pnStatus === "cancelled") continue;
+      var qtyObj = (po.quantity && typeof po.quantity === "object") ? po.quantity : {};
+      var requested = Number(qtyObj.requested || 0) || 0;
+      if (requested <= 0) continue;
+
+      var allocs = Array.isArray(qtyObj.allocations) ? qtyObj.allocations : [];
+      var allocSum = 0;
+      for (var a = 0; a < allocs.length; a++) {
+        allocSum += Number((allocs[a] && allocs[a].quantity) || 0) || 0;
+      }
+      var issued = Number(qtyObj.issued || 0) || 0;
+      var covered = Math.max(allocSum, issued);
+      var item = {
+        requested: requested,
+        allocated: covered,
+        promisedbydt: HttpClient.pick(po, ["promisedbydt"])
+      };
+      activeParts.push(item);
+      if (covered < requested) {
+        unallocatedParts.push(item);
+      }
+    }
+
+    if (activeParts.length > 0) {
+      if (unallocatedParts.length > 0) {
+        return {
+          autoStatus: "on_order",
+          promisedByDate: summarizePromisedByDate(unallocatedParts),
+          techNotesJson: techNotesJson,
+          partsJson: partsJson
+        };
+      }
+      return { autoStatus: "scheduled", promisedByDate: "", techNotesJson: techNotesJson, partsJson: partsJson };
+    }
+
+    var cutoff24h = nowMs - (24 * 60 * 60 * 1000);
+    var hasRecentLabor = false;
+    var hasRecentNote = false;
+
+    if (ch) {
+      var laborArr = Array.isArray(ch.labor) ? ch.labor : [];
+      for (var l = 0; l < laborArr.length; l++) {
+        var lab = laborArr[l] || {};
+        if (lab.meta && lab.meta.isDeleted) continue;
+        var lo = (lab.obj && typeof lab.obj === "object") ? lab.obj : {};
+        var lTs = Date.parse(lo.enddt || lo.modifieddt || lo.createddt || lo.startdt || "") || 0;
+        if (lTs >= cutoff24h) {
+          hasRecentLabor = true;
+          break;
+        }
+      }
+
+      var notesArr = Array.isArray(ch.notes) ? ch.notes : [];
+      for (var n = 0; n < notesArr.length; n++) {
+        var note = notesArr[n] || {};
+        if (note.meta && note.meta.isDeleted) continue;
+        var no = (note.obj && typeof note.obj === "object") ? note.obj : {};
+        var nTs = Date.parse(no.modifieddt || no.createddt || "") || 0;
+        if (nTs >= cutoff24h) {
+          hasRecentNote = true;
+          break;
+        }
+      }
+    } else {
+      var lastLaborMs = Date.parse(gp.lastlaborenddate || "") || 0;
+      if (lastLaborMs >= cutoff24h) hasRecentLabor = true;
+    }
+
+    if (hasRecentLabor || hasRecentNote) {
+      return { autoStatus: "in_progress", promisedByDate: "", techNotesJson: techNotesJson, partsJson: partsJson };
+    }
+
+    return { autoStatus: "awaiting_parts", promisedByDate: "", techNotesJson: techNotesJson, partsJson: partsJson };
+  }
+
+  return {
+    isClosedOrCanceled: isClosedOrCanceled,
+    matchesSublocation200: matchesSublocation200,
+    isReactiveNon200AreaCandidate: isReactiveNon200AreaCandidate,
+    getDailyResetStartMs: getDailyResetStartMs,
+    getPeopleNameMap: getPeopleNameMap,
+    evaluateTaskChildren: evaluateTaskChildren
   };
 })();
 
@@ -1059,6 +1476,209 @@ var StatusSync = (function () {
 })();
 
 /* ============================================================================
+ * 6b. NewTasksSync (isolated reactive NON-200 tasks created since 06:00 AM CT -> newTasks)
+ * ============================================================================ */
+var NewTasksSync = (function () {
+  var MODULE_NAME = "newTasks";
+  var HEADERS = [
+    "Task Number", "WO", "Description", "Task Type", "Created",
+    "Asset ID", "Asset Description", "Sublocation", "Building Location",
+    "Requestor", "Status", "Operating Status", "Auto Status",
+    "Promised By Date", "Tech Notes", "Parts"
+  ];
+
+  function normalizeOpStatus(raw) {
+    var s = String(raw || "").trim().toLowerCase();
+    if (!s) return "";
+    if (s === "down") return "Down";
+    if (s === "reduced") return "Reduced";
+    if (s === "up") return "Up";
+    if (s === "idle") return "Idle";
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  function mapNewTaskItem(raw, evalRes, liveAssetMap) {
+    var r = raw || {};
+    var o = (r.obj && typeof r.obj === "object") ? r.obj : r;
+    var gp = o.gridproperties || {};
+    var ae = gp.assignedentity || {};
+    var wo = gp.workorder || {};
+    var ev = evalRes || {};
+
+    var taskNum = HttpClient.pick(o, ["displayid"]) || HttpClient.pick(gp, ["displayidnumber"]) || HttpClient.pick(r, ["displayid", "id"]);
+    var woNum = HttpClient.pick(wo, ["displayidnumber"]) || HttpClient.pick(o, ["workorderid"]);
+    var taskType = String(HttpClient.pick(o, ["type"]) || HttpClient.pick(wo, ["type"]) || "").trim().toUpperCase();
+    var statusText = [o.status || "", o.statusreason || ""].filter(function (s) { return String(s).trim() !== ""; }).join(" — ");
+    var requestor = [wo.requestorfirstname || "", wo.requestorlastname || ""]
+      .map(function (s) { return String(s).trim(); })
+      .filter(Boolean)
+      .join(" ");
+
+    var assignedId = String(o.assignedentityid || "").trim().toLowerCase();
+    var equipKey = String(HttpClient.pick(ae, ["displayid"]) || "").trim().toLowerCase();
+    var assetKey = String(HttpClient.pick(ae, ["secondaryid"]) || "").trim().toLowerCase();
+    var opStatus = "";
+    if (liveAssetMap && liveAssetMap.ok) {
+      opStatus = liveAssetMap.byKey[assignedId] || liveAssetMap.byKey[equipKey] || liveAssetMap.byKey[assetKey] || "Up";
+    } else {
+      opStatus = normalizeOpStatus(HttpClient.pick(ae, ["operatingstatus"]) || HttpClient.pick(gp, ["malfunctiontype"]));
+    }
+
+    return [
+      taskNum,
+      woNum,
+      HttpClient.pick(o, ["description"]),
+      taskType,
+      HttpClient.pick(o, ["createddt"]) || HttpClient.pick(wo, ["createddt"]),
+      HttpClient.pick(ae, ["secondaryid", "displayid"]),
+      HttpClient.pick(ae, ["description"]) || HttpClient.pick(ae, ["sublocationname"]),
+      HttpClient.pick(ae, ["sublocationname"]),
+      HttpClient.pick(ae, ["buildinglocation"]),
+      requestor,
+      statusText || HttpClient.pick(wo, ["status"]),
+      opStatus,
+      String(ev.autoStatus || ""),
+      String(ev.promisedByDate || ""),
+      String(ev.techNotesJson || ""),
+      String(ev.partsJson || "")
+    ];
+  }
+
+  function syncNewTasks() {
+    var result;
+    try {
+      var nowMs = Date.now();
+      var dailyStartMs = EfpTaskHelpers.getDailyResetStartMs(new Date(nowMs));
+      var dailyStartIso = new Date(dailyStartMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+      var dateFilter = "obj/createddt ge " + dailyStartIso;
+
+      var res = HttpClient.fetchODataTasks({
+        maxPages: 5,
+        top: 100,
+        extraFilter: "(" + dateFilter + ") and (obj/type ne 'pm')"
+      });
+      if (!res.ok && !res.authError && res.httpStatus === 400) {
+        res = HttpClient.fetchODataTasks({
+          maxPages: 5,
+          top: 100,
+          extraFilter: dateFilter
+        });
+      }
+      if (!res.ok && !res.authError && res.httpStatus === 400) {
+        res = HttpClient.fetchODataTasks({ maxPages: 5, top: 100 });
+      }
+
+      if (!res.ok) {
+        result = res;
+      } else {
+        var allRows = Array.isArray(res.rows) ? res.rows : [];
+        var chosen = allRows.filter(function (t) {
+          if (EfpTaskHelpers.isClosedOrCanceled(t)) return false;
+          if (!EfpTaskHelpers.isReactiveNon200AreaCandidate(t)) return false;
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var gp = o.gridproperties || {};
+          var wo = gp.workorder || {};
+          var createdMs = Date.parse(o.createddt || wo.createddt || "") || 0;
+          return createdMs >= dailyStartMs;
+        });
+
+        var unique = [];
+        var seenIds = {};
+        for (var i = 0; i < chosen.length; i++) {
+          var t = chosen[i];
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var tid = String(t.id || o.id || o.displayid || "").trim().toLowerCase();
+          if (!tid || seenIds[tid]) continue;
+          seenIds[tid] = true;
+          unique.push(t);
+        }
+        unique.sort(function (a, b) {
+          var oa = (a && a.obj) ? a.obj : (a || {});
+          var ob = (b && b.obj) ? b.obj : (b || {});
+          var woa = (oa.gridproperties && oa.gridproperties.workorder) || {};
+          var wob = (ob.gridproperties && ob.gridproperties.workorder) || {};
+          var ta = Date.parse(oa.createddt || woa.createddt || "") || 0;
+          var tb = Date.parse(ob.createddt || wob.createddt || "") || 0;
+          if (tb !== ta) return tb - ta;
+          var na = Number(oa.displayid || (oa.gridproperties && oa.gridproperties.displayidnumber) || 0) || 0;
+          var nb = Number(ob.displayid || (ob.gridproperties && ob.gridproperties.displayidnumber) || 0) || 0;
+          return nb - na;
+        });
+
+        // Live asset status from ESM siteassets (Down = red, Reduced = orange)
+        var liveAssetMap = { ok: false, byKey: {} };
+        try {
+          var saRes = HttpClient.fetchSiteAssets({ maxPages: 3 });
+          if (saRes && saRes.ok) {
+            liveAssetMap.ok = true;
+            var saRows = Array.isArray(saRes.rows) ? saRes.rows : [];
+            for (var s = 0; s < saRows.length; s++) {
+              var a = saRows[s] || {};
+              var st = normalizeOpStatus(a.operatingstatus);
+              if (!st) continue;
+              [a.id, a.displayid, a.assetid].forEach(function (k) {
+                var key = String(k || "").trim().toLowerCase();
+                if (key) liveAssetMap.byKey[key] = st;
+              });
+            }
+          }
+        } catch (_) {}
+
+        var childUrls = [];
+        var urlByTaskId = {};
+        unique.slice(0, 40).forEach(function (t) {
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var tid = String(t.id || o.id || "").trim();
+          if (!tid) return;
+          var cUrl = "https://api.ats.k8p.efactorypro.com/tasks/api/tasks/" + encodeURIComponent(tid) + "/children";
+          childUrls.push(cUrl);
+          urlByTaskId[tid.toLowerCase()] = cUrl;
+        });
+        var childrenByUrl = childUrls.length ? HttpClient.fetchJsonBatch(childUrls) : {};
+        var peopleMap = childUrls.length ? EfpTaskHelpers.getPeopleNameMap() : {};
+
+        var rows = unique.map(function (t) {
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var tid = String(t.id || o.id || "").trim().toLowerCase();
+          var cUrl = urlByTaskId[tid] || "";
+          var children = cUrl ? (childrenByUrl[cUrl] || null) : null;
+          var evalRes = EfpTaskHelpers.evaluateTaskChildren(t, children, nowMs, peopleMap);
+          return mapNewTaskItem(t, evalRes, liveAssetMap);
+        });
+
+        var writeRes = SheetStore.replaceTableRowsIfChanged(
+          AppConfig.SHEETS.newTasks,
+          HEADERS,
+          rows,
+          "ADUBZ_LAST_NEW_TASKS_HASH",
+          rows
+        );
+        try { AppConfig.setProp("ADUBZ_LAST_NEW_TASKS_SYNC_MS", String(Date.now())); } catch (_) {}
+        result = {
+          ok: true,
+          httpStatus: res.httpStatus,
+          recordCount: rows.length,
+          fetchedCount: allRows.length,
+          skippedSheetWrite: Boolean(writeRes && writeRes.skippedSheetWrite)
+        };
+      }
+    } catch (err) {
+      result = {
+        ok: false,
+        httpStatus: (err && err.httpStatus) || 0,
+        authError: Boolean(err && err.authError),
+        error: String(err && err.message ? err.message : err)
+      };
+    }
+
+    try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
+    return result;
+  }
+
+  return { HEADERS: HEADERS, syncNewTasks: syncNewTasks };
+})();
+
+/* ============================================================================
  * 7. Router, Setup Helpers & Scheduled Trigger Entrypoints
  * ============================================================================ */
 function jsonOut(obj, callbackName) {
@@ -1107,6 +1727,10 @@ function doGet(e) {
     }
     if (action === "status" || action === "status_get") {
       return jsonOut(SheetStore.readStatusMonitor(), cb);
+    }
+    if (action === "new_tasks" || action === "newtasks") {
+      var ntLimit = parseInt(String(p.limit || "200"), 10);
+      return jsonOut(SheetStore.readNewTasks(ntLimit), cb);
     }
     if (action === "sync_health") {
       return jsonOut({
@@ -1183,6 +1807,14 @@ function doPost(e) {
           results.statusMonitor = StatusSync.syncStatusMonitor();
         }
       }
+      if (target === "all" || target === "newtasks" || target === "new_tasks") {
+        var lastNtMs = Number(AppConfig.getProp("ADUBZ_LAST_NEW_TASKS_SYNC_MS", "0")) || 0;
+        if (!forceSync && lastNtMs > 0 && (Date.now() - lastNtMs) < 45000) {
+          results.newTasks = { ok: true, throttled: true, message: "Using recent sync (<45s ago)." };
+        } else {
+          results.newTasks = NewTasksSync.syncNewTasks();
+        }
+      }
       return jsonOut({
         ok: true,
         tokenStatus: TokenService.getTokenStatus(),
@@ -1227,20 +1859,32 @@ function isShopActiveWindow() {
 }
 
 function scheduledStatusSync(e) {
-  if (e && e.triggerUid) {
-    var tokenStatus = TokenService.getTokenStatus();
-    if (!isShopActiveWindow() || tokenStatus.isExpired) {
-      var lastMs = Number(AppConfig.getProp("ADUBZ_LAST_STATUS_SYNC_MS", "0")) || 0;
-      if (lastMs && (Date.now() - lastMs) < 15 * 60 * 1000) {
-        return { ok: true, skippedOffShift: true };
-      }
+  var isTrigger = Boolean(e && e.triggerUid);
+  var activeWindow = isShopActiveWindow();
+  var tokenStatus = TokenService.getTokenStatus();
+
+  if (isTrigger && (!activeWindow || tokenStatus.isExpired)) {
+    var lastMs = Number(AppConfig.getProp("ADUBZ_LAST_STATUS_SYNC_MS", "0")) || 0;
+    if (lastMs && (Date.now() - lastMs) < 15 * 60 * 1000) {
+      return { ok: true, skippedOffShift: true };
     }
   }
-  return StatusSync.syncStatusMonitor();
+
+  var statusRes = StatusSync.syncStatusMonitor();
+  var ntMinInterval = (activeWindow && !tokenStatus.isExpired) ? (5 * 60 * 1000) : (15 * 60 * 1000);
+  var lastNtMs = Number(AppConfig.getProp("ADUBZ_LAST_NEW_TASKS_SYNC_MS", "0")) || 0;
+  if (!isTrigger || !lastNtMs || (Date.now() - lastNtMs) >= ntMinInterval) {
+    return {
+      statusMonitor: statusRes,
+      newTasks: NewTasksSync.syncNewTasks()
+    };
+  }
+  return statusRes;
 }
 
 function scheduledSyncAll() {
   return {
-    statusMonitor: StatusSync.syncStatusMonitor()
+    statusMonitor: StatusSync.syncStatusMonitor(),
+    newTasks: NewTasksSync.syncNewTasks()
   };
 }
