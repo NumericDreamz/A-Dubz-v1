@@ -29,8 +29,7 @@
   const defaultConfig = {
     title: "Daily",
     toggles: [
-      { id: "check_hazards", label: "Check for new Hazards" },
-      { id: "check_workday", label: "Check Workday" }
+      { id: "check_hazards", label: "Check for new Hazards" }
     ]
   };
 

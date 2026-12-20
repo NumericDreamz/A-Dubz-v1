@@ -14,10 +14,10 @@
 
   Behavior:
     - Recognition collapses into a minimal "Complete" row when used >= allotment.
-    - LOTO + Care Convo collapse into minimal "Complete" rows when val >= target:
+    - I Care GEMBA (loto_obs) + Care Convo collapse into minimal "Complete" rows when val >= target:
         * No "Target: x / month"
         * No +/- controls
-        * Display names shortened to "LOTO" and "Care Convo"
+        * Display names shortened to "I Care GEMBA" and "Care Convo"
     - EFS + Pulse are simple toggles (no counters). When on, they show "Complete".
     - All red status pills say "Incomplete" instead of "Behind".
 
@@ -68,7 +68,7 @@
   }
 
   function shortNameForMetricId(id, fallbackLabel) {
-    if (id === "loto_obs") return "LOTO";
+    if (id === "loto_obs") return "I Care GEMBA";
     if (id === "care_convos") return "Care Convo";
     if (id === "efs") return "Eyes For Safety";
     if (id === "pulse_surv") return "Pulse Survey";
