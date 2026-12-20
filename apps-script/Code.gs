@@ -995,18 +995,22 @@ var SheetStore = (function () {
     };
   }
 
-  function readTracking() {
+  function readTracking(opts) {
+    var o = opts || {};
+    var includeExpired = Boolean(o.includeExpired);
+    var mondayMs = includeExpired ? 0 : EfpTaskHelpers.getCurrentMondayMidnightMs(new Date());
+
     var sheet = AppConfig.getSpreadsheet().getSheetByName(AppConfig.SHEETS.tracking);
-    if (!sheet) return { ok: true, columns: [], items: [] };
+    if (!sheet) return { ok: true, columns: [], items: [], expiredCount: 0 };
 
     var values = sheet.getDataRange().getValues();
-    if (!values.length) return { ok: true, columns: [], items: [] };
+    if (!values.length) return { ok: true, columns: [], items: [], expiredCount: 0 };
 
     var headers = values[0].map(function (c, i) {
       var s = String(c || "").trim();
       return s || ("col" + (i + 1));
     });
-    if (values.length < 2) return { ok: true, columns: headers, items: [] };
+    if (values.length < 2) return { ok: true, columns: headers, items: [], expiredCount: 0 };
 
     var headersLower = headers.map(function (h) { return h.toLowerCase(); });
     var taskCol = headersLower.indexOf("task number");
@@ -1015,6 +1019,7 @@ var SheetStore = (function () {
     if (descCol === -1) descCol = 2;
 
     var items = [];
+    var expiredCount = 0;
     for (var r = 1; r < values.length; r++) {
       var row = values[r] || [];
       var hasAny = row.some(function (cell) { return String(cell !== null && cell !== undefined ? cell : "").trim() !== ""; });
@@ -1026,10 +1031,18 @@ var SheetStore = (function () {
       }
       obj.task = String(row[taskCol] !== null && row[taskCol] !== undefined ? row[taskCol] : "").trim();
       obj.description = String(row[descCol] !== null && row[descCol] !== undefined ? row[descCol] : "").trim();
+
+      if (!includeExpired && mondayMs > 0) {
+        var addedMs = Date.parse(String(obj["Added At"] || "").trim()) || 0;
+        if (!addedMs || addedMs < mondayMs) {
+          expiredCount++;
+          continue;
+        }
+      }
       items.push(obj);
     }
 
-    return { ok: true, columns: headers, items: items };
+    return { ok: true, columns: headers, items: items, expiredCount: expiredCount };
   }
 
   function replaceTableRows(sheetName, headers, rowArrays) {
@@ -1170,6 +1183,18 @@ var EfpTaskHelpers = (function () {
     var ymd = Utilities.formatDate(targetDay, "America/Chicago", "yyyy-MM-dd");
     var offset = Utilities.formatDate(targetDay, "America/Chicago", "XXX");
     return Date.parse(ymd + "T06:00:00" + offset) || 0;
+  }
+
+  function getCurrentMondayMidnightMs(nowDate) {
+    var now = nowDate || new Date();
+    // ISO day of week in America/Chicago: Mon=1 .. Sun=7
+    var dow = parseInt(Utilities.formatDate(now, "America/Chicago", "u"), 10);
+    var daysSinceMonday = (dow >= 1 && dow <= 7) ? (dow - 1) : 0;
+    var ymdNow = Utilities.formatDate(now, "America/Chicago", "yyyy-MM-dd").split("-");
+    var monUtc = new Date(Date.UTC(Number(ymdNow[0]), Number(ymdNow[1]) - 1, Number(ymdNow[2]) - daysSinceMonday, 12, 0, 0));
+    var monYmd = Utilities.formatDate(monUtc, "UTC", "yyyy-MM-dd");
+    var monOffset = Utilities.formatDate(monUtc, "America/Chicago", "XXX");
+    return Date.parse(monYmd + "T00:00:00" + monOffset) || 0;
   }
 
   var EXCLUDED_DESC_PREFIXES = ["aci", "pdm", "mhm"];
@@ -1476,6 +1501,7 @@ var EfpTaskHelpers = (function () {
     isReactiveNon200AreaCandidate: isReactiveNon200AreaCandidate,
     fetchClosedTasksSince: fetchClosedTasksSince,
     getDailyResetStartMs: getDailyResetStartMs,
+    getCurrentMondayMidnightMs: getCurrentMondayMidnightMs,
     getPeopleNameMap: getPeopleNameMap,
     evaluateTaskChildren: evaluateTaskChildren
   };
@@ -2332,11 +2358,28 @@ var TrackingSync = (function () {
   function syncTracking() {
     var result;
     try {
-      var current = SheetStore.readTracking();
-      var existingItems = Array.isArray(current.items) ? current.items : [];
+      var nowMs = Date.now();
+      var mondayMs = EfpTaskHelpers.getCurrentMondayMidnightMs(new Date(nowMs));
+      var rawRead = SheetStore.readTracking({ includeExpired: true });
+      var rawItems = Array.isArray(rawRead.items) ? rawRead.items : [];
+      var existingItems = rawItems.filter(function (it) {
+        var addedMs = Date.parse(String((it && it["Added At"]) || "").trim()) || 0;
+        return addedMs >= mondayMs;
+      });
+      var expiredRemoved = rawItems.length - existingItems.length;
+
       if (!existingItems.length) {
-        result = { ok: true, httpStatus: 200, recordCount: 0, message: "No tracked tasks" };
-        try { AppConfig.setProp("ADUBZ_LAST_TRACKING_SYNC_MS", String(Date.now())); } catch (_) {}
+        if (expiredRemoved > 0) {
+          SheetStore.replaceTableRowsIfChanged(AppConfig.SHEETS.tracking, HEADERS, [], "ADUBZ_LAST_TRACKING_HASH", []);
+        }
+        result = {
+          ok: true,
+          httpStatus: 200,
+          recordCount: 0,
+          expiredRemoved: expiredRemoved,
+          message: expiredRemoved > 0 ? ("Weekly reset cleared " + expiredRemoved + " tasks") : "No tracked tasks"
+        };
+        try { AppConfig.setProp("ADUBZ_LAST_TRACKING_SYNC_MS", String(nowMs)); } catch (_) {}
         try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
         return result;
       }
@@ -2349,7 +2392,6 @@ var TrackingSync = (function () {
       if (!fetchRes.ok) {
         result = fetchRes;
       } else {
-        var nowMs = Date.now();
         var childUrls = [];
         var urlByTaskId = {};
         var matchedRaw = [];
