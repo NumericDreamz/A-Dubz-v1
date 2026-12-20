@@ -1173,6 +1173,7 @@ var EfpTaskHelpers = (function () {
   }
 
   var EXCLUDED_DESC_PREFIXES = ["aci", "pdm", "mhm"];
+  var EXCLUDED_TASK_TYPES = { pm: true, pd: true, pdm: true };
 
   function isReactiveTaskBase(raw) {
     var meta = (raw && raw.meta) || {};
@@ -1182,12 +1183,12 @@ var EfpTaskHelpers = (function () {
     var gp = o.gridproperties || {};
     var wo = gp.workorder || {};
 
-    // Task Type != PM
+    // Exclude proactive PM / PD / PdM task types
     var oType = String(o.type || "").trim().toLowerCase();
     var woType = String(wo.type || "").trim().toLowerCase();
-    if (oType === "pm" || (!oType && woType === "pm")) return false;
+    if (EXCLUDED_TASK_TYPES[oType] || (!oType && EXCLUDED_TASK_TYPES[woType])) return false;
 
-    // Description does not start with ACI, PdM, or MHM (with optional building/area prefix)
+    // Exclude ACI, PdM, or MHM descriptions (prefix with optional building/area code, or standalone PdM/MHM)
     var desc = String(HttpClient.pick(o, ["description"]) || "").trim().toLowerCase();
     var descNoSitePrefix = desc.replace(/^(?:0?56[0-9]|200)[\s_-]+/, "");
     for (var i = 0; i < EXCLUDED_DESC_PREFIXES.length; i++) {
@@ -1196,6 +1197,7 @@ var EfpTaskHelpers = (function () {
         return false;
       }
     }
+    if (/\b(?:pdm|mhm)\b/.test(desc)) return false;
 
     return true;
   }
