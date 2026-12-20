@@ -28,6 +28,7 @@
       window.PortalWidgets.Weekly?.init("weekly-metrics-slot");
       window.PortalWidgets.RecentTasks?.init("recent-tasks-slot");
       window.PortalWidgets.NewTasks?.init("new-tasks-slot");
+      window.PortalWidgets.Tracking?.init("trackingWidget");
       window.PortalWidgets.Backlog?.init("backlogWidget", { limit: 200 });
       window.PortalWidgets.StatusMini?.init("statusMiniWidget");
 

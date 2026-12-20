@@ -235,6 +235,42 @@
     return res;
   }
 
+  async function getTracking(opts = {}) {
+    let syncWarning = "";
+    let syncResult = null;
+
+    if (opts.forceSync) {
+      try {
+        const sr = await syncModule("tracking");
+        syncResult = sr?.results?.tracking || null;
+        if (syncResult && syncResult.ok === false) {
+          syncWarning = syncResult.error || "Tracking API sync failed (showing cached Sheet data).";
+        }
+      } catch (err) {
+        syncWarning = err?.message || "Tracking API sync failed (showing cached Sheet data).";
+      }
+    }
+
+    const res = await jsonpCall("tracking");
+    if (res && typeof res === "object" && syncWarning) {
+      res.syncWarning = syncWarning;
+      res.syncResult = syncResult;
+    }
+    return res;
+  }
+
+  async function addTrackedTask(taskNumber) {
+    const res = await postAction("tracking_add", { taskNumber: String(taskNumber || "").trim() });
+    if (res && res.authError && window.PortalApp?.AuthPrompt?.open) {
+      window.PortalApp.AuthPrompt.open({ reason: res.error });
+    }
+    return res;
+  }
+
+  async function removeTrackedTask(taskNumber) {
+    return await postAction("tracking_remove", { taskNumber: String(taskNumber || "").trim() });
+  }
+
   window.PortalApp = window.PortalApp || {};
   window.PortalApp.EFP = {
     getRemoteConfigStatus,
@@ -247,6 +283,9 @@
     syncModule,
     getStatusItems,
     getNewTasks,
-    getBacklog
+    getBacklog,
+    getTracking,
+    addTrackedTask,
+    removeTrackedTask
   };
 })();
