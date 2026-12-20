@@ -2307,3 +2307,88 @@ button.ct-tile:hover{
     align-self: start;
   }
 }
+
+/* Tracking remove confirmation modal */
+.trk-modal-backdrop{
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: var(--overlay);
+  backdrop-filter: blur(3px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.trk-modal-backdrop.is-open{
+  display: flex;
+}
+
+.trk-modal{
+  width: min(440px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 18px 50px var(--shadowLg);
+  color: var(--text);
+}
+
+.trk-modal-title{
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.01em;
+  margin-bottom: 8px;
+}
+
+.trk-modal-body{
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.trk-modal-err{
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--badText);
+}
+
+.trk-modal-err:empty{
+  display: none;
+}
+
+.trk-modal-actions{
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.trk-modal-cancel,
+.trk-modal-confirm{
+  width: auto;
+  min-width: 82px;
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.trk-modal-confirm{
+  background: var(--badBg);
+  border-color: var(--badBorder);
+  color: var(--badText);
+}
+
+.trk-modal-confirm:hover{
+  filter: brightness(1.12);
+}
+
+.trk-modal-confirm:disabled,
+.trk-modal-cancel:disabled{
+  opacity: 0.6;
+  cursor: wait;
+}
