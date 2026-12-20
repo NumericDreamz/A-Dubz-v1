@@ -21,6 +21,7 @@ var AppConfig = (function () {
     status: "statusMonitor",
     newTasks: "newTasks",
     backlog: "backlogState",
+    tracking: "trackingState",
     syncHealth: "syncHealth"
   };
 
@@ -994,6 +995,43 @@ var SheetStore = (function () {
     };
   }
 
+  function readTracking() {
+    var sheet = AppConfig.getSpreadsheet().getSheetByName(AppConfig.SHEETS.tracking);
+    if (!sheet) return { ok: true, columns: [], items: [] };
+
+    var values = sheet.getDataRange().getValues();
+    if (!values.length) return { ok: true, columns: [], items: [] };
+
+    var headers = values[0].map(function (c, i) {
+      var s = String(c || "").trim();
+      return s || ("col" + (i + 1));
+    });
+    if (values.length < 2) return { ok: true, columns: headers, items: [] };
+
+    var headersLower = headers.map(function (h) { return h.toLowerCase(); });
+    var taskCol = headersLower.indexOf("task number");
+    var descCol = headersLower.indexOf("description");
+    if (taskCol === -1) taskCol = 1;
+    if (descCol === -1) descCol = 2;
+
+    var items = [];
+    for (var r = 1; r < values.length; r++) {
+      var row = values[r] || [];
+      var hasAny = row.some(function (cell) { return String(cell !== null && cell !== undefined ? cell : "").trim() !== ""; });
+      if (!hasAny) continue;
+
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        obj[headers[c]] = toDisplayValue(row[c]);
+      }
+      obj.task = String(row[taskCol] !== null && row[taskCol] !== undefined ? row[taskCol] : "").trim();
+      obj.description = String(row[descCol] !== null && row[descCol] !== undefined ? row[descCol] : "").trim();
+      items.push(obj);
+    }
+
+    return { ok: true, columns: headers, items: items };
+  }
+
   function replaceTableRows(sheetName, headers, rowArrays) {
     var lock = LockService.getScriptLock();
     if (!lock.tryLock(15000)) {
@@ -1036,6 +1074,7 @@ var SheetStore = (function () {
     readStatusMonitor: readStatusMonitor,
     readNewTasks: readNewTasks,
     readBacklog: readBacklog,
+    readTracking: readTracking,
     replaceTableRows: replaceTableRows,
     replaceTableRowsIfChanged: replaceTableRowsIfChanged
   };
@@ -2077,6 +2116,311 @@ var BacklogSync = (function () {
 })();
 
 /* ============================================================================
+ * 6d. TrackingSync (user-curated list of arbitrary task numbers -> trackingState)
+ *    - Queries tasks regardless of status, PM/non-PM, or 200/non-200 sublocation
+ *    - Completed/closed/reviewed/canceled tasks stay in list with autoStatus="complete"
+ * ============================================================================ */
+var TrackingSync = (function () {
+  var MODULE_NAME = "tracking";
+  var HEADERS = [
+    "WO", "Task Number", "Description", "Task Type", "Created",
+    "Asset Description", "First Name", "Last Name", "Status",
+    "Asset ID", "Priority", "Site", "Sublocation", "Auto Status",
+    "Promised By Date", "Tech Notes", "Added At", "Task ID"
+  ];
+
+  function normalizeTaskNumber(raw) {
+    return String(raw || "").trim().replace(/^#/, "").trim();
+  }
+
+  function escapeODataStr(s) {
+    return String(s || "").replace(/'/g, "''");
+  }
+
+  function fetchTasksByNumbers(taskNums) {
+    var cleanNums = [];
+    var seen = {};
+    (taskNums || []).forEach(function (n) {
+      var s = normalizeTaskNumber(n);
+      if (s && !seen[s.toLowerCase()]) {
+        seen[s.toLowerCase()] = true;
+        cleanNums.push(s);
+      }
+    });
+    if (!cleanNums.length) return { ok: true, httpStatus: 200, byNum: {} };
+
+    var siteId = AppConfig.getSiteId();
+    var byNum = {};
+    var lastHttp = 200;
+
+    for (var start = 0; start < cleanNums.length; start += 20) {
+      var chunk = cleanNums.slice(start, start + 20);
+      var numClauses = chunk.map(function (n) {
+        if (/^\d+$/.test(n)) {
+          return "(obj/gridproperties/displayidnumber eq " + n + ")";
+        }
+        return "(obj/displayid eq '" + escapeODataStr(n) + "')";
+      }).join(" or ");
+
+      var res = HttpClient.fetchODataTasks({
+        maxPages: 2,
+        top: 100,
+        siteFilter: "(obj/siteid eq '" + siteId + "') and (" + numClauses + ")",
+        orderBy: "obj/gridproperties/displayidnumber desc"
+      });
+
+      if (!res.ok && !res.authError && res.httpStatus === 400) {
+        var strClauses = chunk.map(function (n) {
+          return "(obj/displayid eq '" + escapeODataStr(n) + "')";
+        }).join(" or ");
+        res = HttpClient.fetchODataTasks({
+          maxPages: 2,
+          top: 100,
+          siteFilter: "(obj/siteid eq '" + siteId + "') and (" + strClauses + ")",
+          orderBy: ""
+        });
+      }
+
+      if (!res.ok) {
+        return res;
+      }
+      lastHttp = res.httpStatus || 200;
+      var rows = Array.isArray(res.rows) ? res.rows : [];
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i] || {};
+        if (r.meta && r.meta.isDeleted) continue;
+        var o = (r.obj && typeof r.obj === "object") ? r.obj : r;
+        var gp = o.gridproperties || {};
+        var tNum = String(HttpClient.pick(o, ["displayid"]) || HttpClient.pick(gp, ["displayidnumber"]) || "").trim();
+        if (tNum) byNum[tNum.toLowerCase()] = r;
+      }
+    }
+
+    return { ok: true, httpStatus: lastHttp, byNum: byNum };
+  }
+
+  function mapTrackedRow(raw, evalRes, addedAtIso) {
+    var r = raw || {};
+    var o = (r.obj && typeof r.obj === "object") ? r.obj : r;
+    var gp = o.gridproperties || {};
+    var ae = gp.assignedentity || {};
+    var wo = gp.workorder || {};
+    var ev = evalRes || {};
+
+    var taskId = String(r.id || o.id || "").trim();
+    var taskNum = String(HttpClient.pick(o, ["displayid"]) || HttpClient.pick(gp, ["displayidnumber"]) || HttpClient.pick(r, ["displayid", "id"])).trim();
+    var woNum = HttpClient.pick(wo, ["displayidnumber"]) || HttpClient.pick(o, ["workorderid"]);
+    var statusText = [o.status || "", o.statusreason || ""].filter(function (s) { return String(s).trim() !== ""; }).join(" — ");
+    var taskType = String(HttpClient.pick(o, ["type"]) || HttpClient.pick(wo, ["type"]) || "").trim().toUpperCase();
+
+    return [
+      woNum,
+      taskNum,
+      HttpClient.pick(o, ["description"]),
+      taskType,
+      HttpClient.pick(o, ["createddt"]) || HttpClient.pick(wo, ["createddt"]),
+      HttpClient.pick(ae, ["description"]) || HttpClient.pick(ae, ["sublocationname"]),
+      HttpClient.pick(wo, ["requestorfirstname"]),
+      HttpClient.pick(wo, ["requestorlastname"]),
+      statusText || HttpClient.pick(wo, ["status"]),
+      HttpClient.pick(ae, ["secondaryid", "displayid"]),
+      HttpClient.pick(wo, ["priority"]) || HttpClient.pick(o, ["priority"]),
+      HttpClient.pick(gp, ["teamname", "teamdisplayid"]) || HttpClient.pick(r, ["partition_key"]),
+      HttpClient.pick(ae, ["sublocationname"]),
+      String(ev.autoStatus || ""),
+      String(ev.promisedByDate || ""),
+      String(ev.techNotesJson || ""),
+      addedAtIso || new Date().toISOString(),
+      taskId
+    ];
+  }
+
+  function itemToRow(item) {
+    return HEADERS.map(function (h) {
+      return item && item[h] !== undefined && item[h] !== null ? item[h] : "";
+    });
+  }
+
+  function addTask(rawTaskNum) {
+    var taskNum = normalizeTaskNumber(rawTaskNum);
+    if (!taskNum) {
+      return { ok: false, error: "Please enter a task number." };
+    }
+    if (!/^[A-Za-z0-9-]+$/.test(taskNum)) {
+      return { ok: false, error: "Task number contains invalid characters." };
+    }
+
+    var current = SheetStore.readTracking();
+    var existingItems = Array.isArray(current.items) ? current.items : [];
+    var existing = existingItems.find(function (it) {
+      return normalizeTaskNumber(it["Task Number"] || it.task).toLowerCase() === taskNum.toLowerCase();
+    });
+    if (existing) {
+      return {
+        ok: true,
+        duplicate: true,
+        message: "Task #" + taskNum + " is already in Tracking.",
+        item: existing,
+        columns: current.columns.length ? current.columns : HEADERS,
+        items: existingItems
+      };
+    }
+
+    var fetchRes = fetchTasksByNumbers([taskNum]);
+    if (!fetchRes.ok) {
+      return fetchRes;
+    }
+
+    var rawTask = fetchRes.byNum[taskNum.toLowerCase()];
+    if (!rawTask) {
+      return { ok: false, error: "Task #" + taskNum + " was not found in eFactoryPro for this site." };
+    }
+
+    var o = (rawTask && rawTask.obj) ? rawTask.obj : rawTask;
+    var tid = String(rawTask.id || o.id || "").trim();
+    var children = null;
+    var peopleMap = {};
+    if (tid) {
+      var cUrl = "https://api.ats.k8p.efactorypro.com/tasks/api/tasks/" + encodeURIComponent(tid) + "/children";
+      var chMap = HttpClient.fetchJsonBatch([cUrl]);
+      children = chMap[cUrl] || null;
+      peopleMap = EfpTaskHelpers.getPeopleNameMap();
+    }
+
+    var nowMs = Date.now();
+    var nowIso = new Date(nowMs).toISOString();
+    var evalRes = EfpTaskHelpers.evaluateTaskChildren(rawTask, children, nowMs, peopleMap);
+    var newRow = mapTrackedRow(rawTask, evalRes, nowIso);
+
+    var allRows = existingItems.map(itemToRow);
+    allRows.push(newRow);
+    SheetStore.replaceTableRowsIfChanged(AppConfig.SHEETS.tracking, HEADERS, allRows, "ADUBZ_LAST_TRACKING_HASH", allRows);
+    try { AppConfig.setProp("ADUBZ_LAST_TRACKING_SYNC_MS", String(nowMs)); } catch (_) {}
+
+    var updated = SheetStore.readTracking();
+    var addedItem = (updated.items || []).find(function (it) {
+      return normalizeTaskNumber(it["Task Number"] || it.task).toLowerCase() === String(newRow[1] || taskNum).toLowerCase();
+    }) || null;
+
+    return {
+      ok: true,
+      added: true,
+      item: addedItem,
+      columns: updated.columns,
+      items: updated.items
+    };
+  }
+
+  function removeTask(rawTaskNum) {
+    var taskNum = normalizeTaskNumber(rawTaskNum);
+    if (!taskNum) {
+      return { ok: false, error: "Missing task number." };
+    }
+    var current = SheetStore.readTracking();
+    var existingItems = Array.isArray(current.items) ? current.items : [];
+    var kept = existingItems.filter(function (it) {
+      return normalizeTaskNumber(it["Task Number"] || it.task).toLowerCase() !== taskNum.toLowerCase();
+    });
+    var rows = kept.map(itemToRow);
+    SheetStore.replaceTableRowsIfChanged(AppConfig.SHEETS.tracking, HEADERS, rows, "ADUBZ_LAST_TRACKING_HASH", rows);
+    var updated = SheetStore.readTracking();
+    return { ok: true, removed: existingItems.length - kept.length, columns: updated.columns, items: updated.items };
+  }
+
+  function syncTracking() {
+    var result;
+    try {
+      var current = SheetStore.readTracking();
+      var existingItems = Array.isArray(current.items) ? current.items : [];
+      if (!existingItems.length) {
+        result = { ok: true, httpStatus: 200, recordCount: 0, message: "No tracked tasks" };
+        try { AppConfig.setProp("ADUBZ_LAST_TRACKING_SYNC_MS", String(Date.now())); } catch (_) {}
+        try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
+        return result;
+      }
+
+      var taskNums = existingItems.map(function (it) {
+        return normalizeTaskNumber(it["Task Number"] || it.task);
+      }).filter(Boolean);
+
+      var fetchRes = fetchTasksByNumbers(taskNums);
+      if (!fetchRes.ok) {
+        result = fetchRes;
+      } else {
+        var nowMs = Date.now();
+        var childUrls = [];
+        var urlByTaskId = {};
+        var matchedRaw = [];
+
+        taskNums.forEach(function (tn) {
+          var rt = fetchRes.byNum[tn.toLowerCase()];
+          if (!rt) return;
+          matchedRaw.push(rt);
+          var o = (rt && rt.obj) ? rt.obj : rt;
+          var tid = String(rt.id || o.id || "").trim();
+          if (!tid) return;
+          var key = tid.toLowerCase();
+          if (urlByTaskId[key]) return;
+          var cUrl = "https://api.ats.k8p.efactorypro.com/tasks/api/tasks/" + encodeURIComponent(tid) + "/children";
+          childUrls.push(cUrl);
+          urlByTaskId[key] = cUrl;
+        });
+
+        var childrenByUrl = childUrls.length ? HttpClient.fetchJsonBatch(childUrls) : {};
+        var peopleMap = childUrls.length ? EfpTaskHelpers.getPeopleNameMap() : {};
+
+        var rows = existingItems.map(function (it) {
+          var tn = normalizeTaskNumber(it["Task Number"] || it.task);
+          var rt = fetchRes.byNum[tn.toLowerCase()];
+          if (!rt) {
+            return itemToRow(it);
+          }
+          var o = (rt && rt.obj) ? rt.obj : rt;
+          var tid = String(rt.id || o.id || "").trim().toLowerCase();
+          var cUrl = urlByTaskId[tid] || "";
+          var children = cUrl ? (childrenByUrl[cUrl] || null) : null;
+          var evalRes = EfpTaskHelpers.evaluateTaskChildren(rt, children, nowMs, peopleMap);
+          return mapTrackedRow(rt, evalRes, String(it["Added At"] || "").trim() || new Date(nowMs).toISOString());
+        });
+
+        var writeRes = SheetStore.replaceTableRowsIfChanged(
+          AppConfig.SHEETS.tracking,
+          HEADERS,
+          rows,
+          "ADUBZ_LAST_TRACKING_HASH",
+          rows
+        );
+        try { AppConfig.setProp("ADUBZ_LAST_TRACKING_SYNC_MS", String(nowMs)); } catch (_) {}
+        result = {
+          ok: true,
+          httpStatus: fetchRes.httpStatus || 200,
+          recordCount: rows.length,
+          matchedCount: matchedRaw.length,
+          skippedSheetWrite: Boolean(writeRes && writeRes.skippedSheetWrite)
+        };
+      }
+    } catch (err) {
+      result = {
+        ok: false,
+        httpStatus: (err && err.httpStatus) || 0,
+        authError: Boolean(err && err.authError),
+        error: String(err && err.message ? err.message : err)
+      };
+    }
+
+    try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
+    return result;
+  }
+
+  return {
+    HEADERS: HEADERS,
+    addTask: addTask,
+    removeTask: removeTask,
+    syncTracking: syncTracking
+  };
+})();
+
+/* ============================================================================
  * 7. Router, Setup Helpers & Scheduled Trigger Entrypoints
  * ============================================================================ */
 function jsonOut(obj, callbackName) {
@@ -2134,6 +2478,9 @@ function doGet(e) {
       var blLimit = parseInt(String(p.limit || "200"), 10);
       var blScope = String(p.scope || "").trim();
       return jsonOut(SheetStore.readBacklog(blLimit, blScope), cb);
+    }
+    if (action === "tracking") {
+      return jsonOut(SheetStore.readTracking(), cb);
     }
     if (action === "sync_health") {
       return jsonOut({
@@ -2197,6 +2544,14 @@ function doPost(e) {
       }
       return jsonOut({ ok: true, odataConfig: savedCfg, tokenStatus: tokenStatus });
     }
+    if (action === "tracking_add") {
+      var addBody = p.payload ? JSON.parse(p.payload) : {};
+      return jsonOut(TrackingSync.addTask(addBody.taskNumber || p.taskNumber || ""));
+    }
+    if (action === "tracking_remove") {
+      var remBody = p.payload ? JSON.parse(p.payload) : {};
+      return jsonOut(TrackingSync.removeTask(remBody.taskNumber || p.taskNumber || ""));
+    }
     if (action === "sync_now") {
       var payloadBody = p.payload ? JSON.parse(p.payload) : {};
       var target = String(payloadBody.module || p.module || "all").trim().toLowerCase();
@@ -2224,6 +2579,14 @@ function doPost(e) {
           results.backlog = { ok: true, throttled: true, message: "Using recent sync (<45s ago)." };
         } else {
           results.backlog = BacklogSync.syncBacklog();
+        }
+      }
+      if (target === "all" || target === "tracking") {
+        var lastTrkMs = Number(AppConfig.getProp("ADUBZ_LAST_TRACKING_SYNC_MS", "0")) || 0;
+        if (!forceSync && lastTrkMs > 0 && (Date.now() - lastTrkMs) < 45000) {
+          results.tracking = { ok: true, throttled: true, message: "Using recent sync (<45s ago)." };
+        } else {
+          results.tracking = TrackingSync.syncTracking();
         }
       }
       return jsonOut({
@@ -2296,6 +2659,12 @@ function scheduledStatusSync(e) {
     out.backlog = BacklogSync.syncBacklog();
   }
 
+  var trkMinInterval = (activeWindow && !tokenStatus.isExpired) ? (5 * 60 * 1000) : (15 * 60 * 1000);
+  var lastTrkMs = Number(AppConfig.getProp("ADUBZ_LAST_TRACKING_SYNC_MS", "0")) || 0;
+  if (!isTrigger || !lastTrkMs || (Date.now() - lastTrkMs) >= trkMinInterval) {
+    out.tracking = TrackingSync.syncTracking();
+  }
+
   return out;
 }
 
@@ -2303,6 +2672,7 @@ function scheduledSyncAll() {
   return {
     statusMonitor: StatusSync.syncStatusMonitor(),
     newTasks: NewTasksSync.syncNewTasks(),
-    backlog: BacklogSync.syncBacklog()
+    backlog: BacklogSync.syncBacklog(),
+    tracking: TrackingSync.syncTracking()
   };
 }
