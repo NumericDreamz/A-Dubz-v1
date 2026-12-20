@@ -457,6 +457,120 @@
         }
       }
 
+      let confirmModal = null;
+      let pendingRemove = null;
+
+      function ensureConfirmModal() {
+        if (confirmModal) return confirmModal;
+        const backdrop = document.createElement("div");
+        backdrop.id = "trkConfirmBackdrop";
+        backdrop.className = "trk-modal-backdrop";
+        backdrop.setAttribute("aria-hidden", "true");
+        backdrop.innerHTML = `
+          <div class="trk-modal" role="alertdialog" aria-modal="true" aria-labelledby="trkConfirmTitle" aria-describedby="trkConfirmDesc">
+            <div class="trk-modal-title" id="trkConfirmTitle">Remove Tracked Task?</div>
+            <div class="trk-modal-body" id="trkConfirmDesc"></div>
+            <div class="trk-modal-err" id="trkConfirmErr"></div>
+            <div class="trk-modal-actions">
+              <button type="button" class="btn subtle trk-modal-cancel" id="trkConfirmCancel">Cancel</button>
+              <button type="button" class="btn subtle trk-modal-confirm" id="trkConfirmOk">Remove</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(backdrop);
+
+        const cancelBtn = backdrop.querySelector("#trkConfirmCancel");
+        const okBtn = backdrop.querySelector("#trkConfirmOk");
+        const errEl = backdrop.querySelector("#trkConfirmErr");
+
+        function closeConfirm() {
+          backdrop.classList.remove("is-open");
+          backdrop.setAttribute("aria-hidden", "true");
+          if (errEl) errEl.textContent = "";
+          if (okBtn) {
+            okBtn.disabled = false;
+            okBtn.textContent = "Remove";
+          }
+          if (cancelBtn) cancelBtn.disabled = false;
+          const prevBtn = pendingRemove?.triggerBtn;
+          pendingRemove = null;
+          if (prevBtn && document.contains(prevBtn)) {
+            try { prevBtn.focus(); } catch (_) {}
+          }
+        }
+
+        cancelBtn.addEventListener("click", closeConfirm);
+        backdrop.addEventListener("click", (ev) => {
+          if (ev.target === backdrop && !okBtn.disabled) closeConfirm();
+        });
+        document.addEventListener("keydown", (ev) => {
+          if (ev.key === "Escape" && backdrop.classList.contains("is-open") && !okBtn.disabled) {
+            closeConfirm();
+          }
+        });
+
+        okBtn.addEventListener("click", async () => {
+          if (!pendingRemove) return;
+          const num = pendingRemove.taskNum;
+          okBtn.disabled = true;
+          cancelBtn.disabled = true;
+          okBtn.textContent = "Removing…";
+          if (errEl) errEl.textContent = "";
+
+          try {
+            const res = await apiRemoveTask(num);
+            if (!res || res.ok !== true) {
+              if (errEl) errEl.textContent = res?.error || `Could not remove Task #${num}.`;
+              okBtn.disabled = false;
+              cancelBtn.disabled = false;
+              okBtn.textContent = "Remove";
+              return;
+            }
+            state.expanded.delete(num);
+            state.columns = Array.isArray(res.columns) ? res.columns : state.columns;
+            state.items = Array.isArray(res.items)
+              ? res.items
+              : state.items.filter(it => normalizeTaskNum(pickTask(it)).toLowerCase() !== num.toLowerCase());
+            paint();
+            closeConfirm();
+            setFeedback(`Removed Task #${num}.`, "ok");
+          } catch (err) {
+            if (errEl) errEl.textContent = String(err?.message || err || "Remove failed.");
+            okBtn.disabled = false;
+            cancelBtn.disabled = false;
+            okBtn.textContent = "Remove";
+          }
+        });
+
+        confirmModal = {
+          backdrop,
+          bodyEl: backdrop.querySelector("#trkConfirmDesc"),
+          errEl,
+          cancelBtn,
+          okBtn,
+          close: closeConfirm
+        };
+        return confirmModal;
+      }
+
+      function openRemoveConfirm(taskNum, desc, triggerBtn) {
+        const m = ensureConfirmModal();
+        pendingRemove = { taskNum, triggerBtn };
+        const cleanDesc = normalizeText(desc);
+        m.bodyEl.textContent = cleanDesc
+          ? `Remove Task #${taskNum} ("${cleanDesc}") from Tracking?`
+          : `Remove Task #${taskNum} from Tracking?`;
+        if (m.errEl) m.errEl.textContent = "";
+        m.okBtn.disabled = false;
+        m.cancelBtn.disabled = false;
+        m.okBtn.textContent = "Remove";
+        m.backdrop.classList.add("is-open");
+        m.backdrop.setAttribute("aria-hidden", "false");
+        setTimeout(() => {
+          try { m.cancelBtn.focus(); } catch (_) {}
+        }, 0);
+      }
+
       function paint() {
         const statusMap = safeLoad(STATUS_KEY);
         renderIndicator(root, calcSummary(state.items, statusMap), state);
@@ -565,23 +679,9 @@
           if (removeBtn) {
             const num = normalizeTaskNum(removeBtn.getAttribute("data-trk-remove"));
             if (!num) return;
-            removeBtn.disabled = true;
-            try {
-              const res = await apiRemoveTask(num);
-              if (!res || res.ok !== true) {
-                setFeedback(res?.error || `Could not remove Task #${num}.`, "err");
-                removeBtn.disabled = false;
-                return;
-              }
-              state.expanded.delete(num);
-              state.columns = Array.isArray(res.columns) ? res.columns : state.columns;
-              state.items = Array.isArray(res.items) ? res.items : state.items.filter(it => normalizeTaskNum(pickTask(it)).toLowerCase() !== num.toLowerCase());
-              paint();
-              setFeedback(`Removed Task #${num}.`, "ok");
-            } catch (err) {
-              setFeedback(String(err?.message || err || "Remove failed."), "err");
-              removeBtn.disabled = false;
-            }
+            const row = removeBtn.closest(".backlogRow");
+            const desc = row ? (row.querySelector(".backlogDesc")?.textContent || "") : "";
+            openRemoveConfirm(num, desc, removeBtn);
             return;
           }
 
