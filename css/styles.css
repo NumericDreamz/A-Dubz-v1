@@ -2076,3 +2076,191 @@ button.ct-tile:hover{
     height: 140px;
   }
 }
+
+/* ============================================================================
+ * A-Dubz v1 Tracking Module
+ * ============================================================================ */
+#trackingWidget.trackingWidget{
+  margin-bottom: 14px;
+}
+
+.trk-headBar{
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.trk-addForm{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  max-width: 340px;
+  min-width: 0;
+}
+
+.trk-input{
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.trk-input:focus{
+  border-color: #3b82f6;
+}
+
+.trk-addBtn{
+  height: 34px;
+  padding: 0 12px;
+  white-space: nowrap;
+  font-weight: 900;
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.trk-addBtn:hover{
+  background: #1d4ed8;
+}
+
+.trk-addBtn:disabled{
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.trk-feedback{
+  min-height: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0 0 8px 0;
+}
+
+.trk-feedback:empty{
+  display: none;
+}
+
+.trk-feedback.is-ok{
+  color: var(--goodText);
+}
+
+.trk-feedback.is-warn{
+  color: var(--warnText);
+}
+
+.trk-feedback.is-err{
+  color: var(--badText);
+}
+
+.trk-summaryRow{
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+
+.trk-donutBtn svg{
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.trk-segComplete{
+  stroke: var(--goodDot, #22c55e);
+  transition: stroke-dasharray 0.25s ease;
+}
+
+.trk-donutCenter{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.trk-pctVal{
+  font-size: 36px;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--text);
+}
+
+.trk-countSub{
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.trk-stats{
+  display: grid;
+  gap: 6px;
+}
+
+.trk-dotTotal{
+  background: #3b82f6;
+}
+
+.backlogRowTop.trk-rowTop{
+  grid-template-columns: 90px minmax(0, 1fr) auto 32px 32px !important;
+  gap: 8px;
+}
+
+.trk-removeBtn{
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  border: 1px solid var(--badBorder);
+  background: var(--badBg);
+  color: var(--badText);
+  cursor: pointer;
+  font-size: 18px;
+  font-weight: 900;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: end;
+}
+
+.trk-removeBtn:hover{
+  filter: brightness(1.12);
+}
+
+.trk-removeBtn:disabled{
+  opacity: 0.5;
+  cursor: wait;
+}
+
+@media (max-width: 600px){
+  .trk-summaryRow{
+    grid-template-columns: 1fr;
+  }
+  .trk-addForm{
+    max-width: none;
+    flex-basis: 100%;
+    order: 3;
+  }
+  .backlogRowTop.trk-rowTop{
+    grid-template-columns: minmax(0, 1fr) 32px 32px !important;
+    grid-template-areas:
+      "task toggle remove"
+      "desc toggle remove"
+      "status toggle remove" !important;
+  }
+  .trk-removeBtn{
+    grid-area: remove;
+    align-self: start;
+  }
+}
