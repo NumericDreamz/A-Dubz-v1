@@ -19,7 +19,7 @@
       // Monthly on the left (no Care Convo counter)
       window.PortalWidgets.Monthly?.init("monthly-metrics-slot", {
         metrics: [
-          { id: "loto_obs", label: "I Care GEMBA", target: 2 },
+          { id: "loto_obs", label: "I Care GEMBA", target: 4 },
           { id: "recognition", type: "recognition", label: "Recognition", allotment: 30 }
         ]
       });
