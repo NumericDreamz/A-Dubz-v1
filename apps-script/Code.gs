@@ -22,6 +22,7 @@ var AppConfig = (function () {
     newTasks: "newTasks",
     backlog: "backlogState",
     tracking: "trackingState",
+    scheduledPms: "scheduledPms",
     syncHealth: "syncHealth"
   };
 
@@ -1079,6 +1080,42 @@ var SheetStore = (function () {
     return out;
   }
 
+  function readScheduledPms() {
+    var sheet = AppConfig.getSpreadsheet().getSheetByName(AppConfig.SHEETS.scheduledPms);
+    var wk = ScheduledPmsSync.getCurrentWeekBounds();
+    var team = ScheduledPmsSync.TEAM_NAMES.slice();
+    if (!sheet) {
+      return { ok: true, columns: ScheduledPmsSync.HEADERS, items: [], weekStartYmd: wk.startYmd, weekEndYmd: wk.endYmd, team: team };
+    }
+
+    var values = sheet.getDataRange().getValues();
+    if (!values.length) {
+      return { ok: true, columns: ScheduledPmsSync.HEADERS, items: [], weekStartYmd: wk.startYmd, weekEndYmd: wk.endYmd, team: team };
+    }
+
+    var headers = values[0].map(function (c, i) {
+      var s = String(c || "").trim();
+      return s || ("col" + (i + 1));
+    });
+    if (values.length < 2) {
+      return { ok: true, columns: headers, items: [], weekStartYmd: wk.startYmd, weekEndYmd: wk.endYmd, team: team };
+    }
+
+    var items = [];
+    for (var r = 1; r < values.length; r++) {
+      var row = values[r] || [];
+      var hasAny = row.some(function (cell) { return String(cell !== null && cell !== undefined ? cell : "").trim() !== ""; });
+      if (!hasAny) continue;
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        obj[headers[c]] = toDisplayValue(row[c]);
+      }
+      items.push(obj);
+    }
+
+    return { ok: true, columns: headers, items: items, weekStartYmd: wk.startYmd, weekEndYmd: wk.endYmd, team: team };
+  }
+
   return {
     readKvState: readKvState,
     readKvKey: readKvKey,
@@ -1088,6 +1125,7 @@ var SheetStore = (function () {
     readNewTasks: readNewTasks,
     readBacklog: readBacklog,
     readTracking: readTracking,
+    readScheduledPms: readScheduledPms,
     replaceTableRows: replaceTableRows,
     replaceTableRowsIfChanged: replaceTableRowsIfChanged
   };
@@ -2467,6 +2505,222 @@ var TrackingSync = (function () {
 /* ============================================================================
  * 7. Router, Setup Helpers & Scheduled Trigger Entrypoints
  * ============================================================================ */
+/* ============================================================================
+ * ScheduledPmsSync (Mon-Sun PM & PdM schedule for shift team -> scheduledPms)
+ *    Team: Shelly Williams, Maxwell Sepulvado, Josh Lingle
+ *    Window: Current Monday through Sunday (America/Chicago)
+ * ============================================================================ */
+var ScheduledPmsSync = (function () {
+  var MODULE_NAME = "scheduledPms";
+  var HEADERS = [
+    "Scheduled Date", "Day Name", "Tech", "Task Number", "WO",
+    "Description", "Task Type", "Asset ID", "Asset Description",
+    "Sublocation", "Building Location", "Status", "Compliance Finish", "Est Minutes"
+  ];
+  var TEAM_SPECS = [
+    { name: "Shelly Williams", firstPrefix: "shel", last: "williams" },
+    { name: "Maxwell Sepulvado", firstPrefix: "max", last: "sepulvado" },
+    { name: "Josh Lingle", firstPrefix: "josh", last: "lingle" }
+  ];
+  var TEAM_NAMES = TEAM_SPECS.map(function (t) { return t.name; });
+
+  function extractYmd(rawDt) {
+    var s = String(rawDt || "").trim();
+    if (!s) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    var isoDateOnly = s.match(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?(?:Z|[+-]00:00)?$/i);
+    if (isoDateOnly) return isoDateOnly[1];
+    var ms = Date.parse(s);
+    if (!ms || isNaN(ms)) return s.slice(0, 10);
+    return Utilities.formatDate(new Date(ms), "America/Chicago", "yyyy-MM-dd");
+  }
+
+  function addDaysToYmd(ymd, days) {
+    var m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return "";
+    var dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    var y = dt.getUTCFullYear();
+    var mo = String(dt.getUTCMonth() + 1);
+    if (mo.length < 2) mo = "0" + mo;
+    var d = String(dt.getUTCDate());
+    if (d.length < 2) d = "0" + d;
+    return y + "-" + mo + "-" + d;
+  }
+
+  function dayNameForYmd(ymd) {
+    var m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return "";
+    var dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    return Utilities.formatDate(dt, "UTC", "EEEE");
+  }
+
+  function getCurrentWeekBounds(nowDate) {
+    var now = nowDate || new Date();
+    var dow = parseInt(Utilities.formatDate(now, "America/Chicago", "u"), 10); // Mon=1..Sun=7
+    var daysSinceMon = (dow >= 1 && dow <= 7) ? (dow - 1) : 0;
+    var todayYmd = Utilities.formatDate(now, "America/Chicago", "yyyy-MM-dd");
+    var startYmd = addDaysToYmd(todayYmd, -daysSinceMon);
+    var endYmd = addDaysToYmd(startYmd, 6);
+    return { startYmd: startYmd, endYmd: endYmd, todayYmd: todayYmd };
+  }
+
+  function isPmOrPdmTask(raw) {
+    var meta = (raw && raw.meta) || {};
+    if (meta.isDeleted) return false;
+    if (EfpTaskHelpers.isClosedOrCanceled(raw)) return false;
+
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var gp = o.gridproperties || {};
+    var wo = gp.workorder || {};
+
+    var oType = String(o.type || "").trim().toLowerCase();
+    var woType = String(wo.type || "").trim().toLowerCase();
+    if (oType === "pm" || oType === "pd" || oType === "pdm") return true;
+    if (!oType && (woType === "pm" || woType === "pd" || woType === "pdm")) return true;
+
+    var desc = String(HttpClient.pick(o, ["description"]) || "").trim().toLowerCase();
+    var descNoPrefix = desc.replace(/^(?:0?564|200)[\s_-]+/, "");
+    if (/^(?:pdm|mhm)\b/.test(desc) || /^(?:pdm|mhm)\b/.test(descNoPrefix)) return true;
+    return false;
+  }
+
+  function matchTeamMemberName(fullName) {
+    var norm = String(fullName || "").trim().toLowerCase().replace(/\s+/g, " ");
+    if (!norm) return "";
+    for (var i = 0; i < TEAM_SPECS.length; i++) {
+      var spec = TEAM_SPECS[i];
+      if (norm === spec.name.toLowerCase()) return spec.name;
+      var parts = norm.split(" ");
+      var first = parts[0] || "";
+      var last = parts[parts.length - 1] || "";
+      if (last === spec.last && first.indexOf(spec.firstPrefix) === 0) {
+        return spec.name;
+      }
+    }
+    return "";
+  }
+
+  function syncScheduledPms() {
+    var result;
+    try {
+      var res = HttpClient.fetchODataTasks({
+        maxPages: 12,
+        top: 100,
+        extraFilter: "(obj/type eq 'pm') or (obj/type eq 'pd') or (obj/type eq 'pdm')"
+      });
+      if (!res.ok && !res.authError && res.httpStatus === 400) {
+        res = HttpClient.fetchODataTasks({ maxPages: 12, top: 100 });
+      }
+
+      if (!res.ok) {
+        result = res;
+      } else {
+        var wk = getCurrentWeekBounds();
+        var allRows = Array.isArray(res.rows) ? res.rows : [];
+        var peopleMap = allRows.length ? EfpTaskHelpers.getPeopleNameMap() : {};
+        var entries = [];
+        var seen = {};
+
+        for (var i = 0; i < allRows.length; i++) {
+          var t = allRows[i];
+          if (!isPmOrPdmTask(t)) continue;
+
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var gp = o.gridproperties || {};
+          var ae = gp.assignedentity || {};
+          var wo = gp.workorder || {};
+          var skillsets = Array.isArray(gp.skillsets) ? gp.skillsets : [];
+          if (!skillsets.length) continue;
+
+          var taskNum = HttpClient.pick(o, ["displayid"]) || HttpClient.pick(gp, ["displayidnumber"]) || HttpClient.pick(t, ["displayid", "id"]);
+          var woNum = HttpClient.pick(wo, ["displayidnumber"]) || HttpClient.pick(o, ["workorderid"]);
+          var taskType = String(HttpClient.pick(o, ["type"]) || HttpClient.pick(wo, ["type"]) || "").trim().toUpperCase();
+          var statusText = [o.status || "", o.statusreason || ""].filter(function (s) { return String(s).trim() !== ""; }).join(" — ");
+          var compFinish = extractYmd(o.compliancefinishdt);
+
+          for (var j = 0; j < skillsets.length; j++) {
+            var sk = skillsets[j] || {};
+            var rawName = [sk.firstname || "", sk.lastname || ""]
+              .map(function (p) { return String(p).trim(); })
+              .filter(Boolean)
+              .join(" ");
+            if (!rawName && sk.technicianid) {
+              rawName = String(peopleMap[String(sk.technicianid).trim().toLowerCase()] || "").trim();
+            }
+            var canonicalTech = matchTeamMemberName(rawName);
+            if (!canonicalTech) continue;
+
+            var schedYmd = extractYmd(sk.scheduleddt) || extractYmd(o.dateplanneddt) || extractYmd(o.plannedstartdt) || compFinish;
+            if (!schedYmd || schedYmd < wk.startYmd || schedYmd > wk.endYmd) continue;
+
+            var dedupKey = schedYmd + "|" + canonicalTech + "|" + taskNum;
+            if (seen[dedupKey]) continue;
+            seen[dedupKey] = true;
+
+            entries.push([
+              schedYmd,
+              dayNameForYmd(schedYmd),
+              canonicalTech,
+              taskNum,
+              woNum,
+              HttpClient.pick(o, ["description"]),
+              taskType,
+              HttpClient.pick(ae, ["secondaryid", "displayid"]),
+              HttpClient.pick(ae, ["description"]) || HttpClient.pick(ae, ["sublocationname"]),
+              HttpClient.pick(ae, ["sublocationname"]),
+              HttpClient.pick(ae, ["buildinglocation"]),
+              statusText || HttpClient.pick(wo, ["status"]),
+              compFinish,
+              sk.time !== null && sk.time !== undefined ? sk.time : (o.duration || "")
+            ]);
+          }
+        }
+
+        entries.sort(function (a, b) {
+          if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+          if (a[2] !== b[2]) return a[2] < b[2] ? -1 : 1;
+          return (Number(a[3]) || 0) - (Number(b[3]) || 0);
+        });
+
+        var writeRes = SheetStore.replaceTableRowsIfChanged(
+          AppConfig.SHEETS.scheduledPms,
+          HEADERS,
+          entries,
+          "ADUBZ_LAST_SCHEDULED_PMS_HASH",
+          entries
+        );
+        try { AppConfig.setProp("ADUBZ_LAST_SCHEDULED_PMS_SYNC_MS", String(Date.now())); } catch (_) {}
+        result = {
+          ok: true,
+          httpStatus: res.httpStatus,
+          recordCount: entries.length,
+          weekStartYmd: wk.startYmd,
+          weekEndYmd: wk.endYmd,
+          skippedSheetWrite: Boolean(writeRes && writeRes.skippedSheetWrite)
+        };
+      }
+    } catch (err) {
+      result = {
+        ok: false,
+        httpStatus: (err && err.httpStatus) || 0,
+        authError: Boolean(err && err.authError),
+        error: String(err && err.message ? err.message : err)
+      };
+    }
+
+    try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
+    return result;
+  }
+
+  return {
+    HEADERS: HEADERS,
+    TEAM_NAMES: TEAM_NAMES,
+    getCurrentWeekBounds: getCurrentWeekBounds,
+    syncScheduledPms: syncScheduledPms
+  };
+})();
+
 function jsonOut(obj, callbackName) {
   var json = JSON.stringify(obj);
   if (callbackName && /^[A-Za-z0-9_.$]+$/.test(callbackName)) {
@@ -2525,6 +2779,9 @@ function doGet(e) {
     }
     if (action === "tracking") {
       return jsonOut(SheetStore.readTracking(), cb);
+    }
+    if (action === "scheduled_pms" || action === "scheduledpms") {
+      return jsonOut(SheetStore.readScheduledPms(), cb);
     }
     if (action === "sync_health") {
       return jsonOut({
@@ -2633,6 +2890,14 @@ function doPost(e) {
           results.tracking = TrackingSync.syncTracking();
         }
       }
+      if (target === "all" || target === "scheduledpms" || target === "scheduled_pms") {
+        var lastSpMs = Number(AppConfig.getProp("ADUBZ_LAST_SCHEDULED_PMS_SYNC_MS", "0")) || 0;
+        if (!forceSync && lastSpMs > 0 && (Date.now() - lastSpMs) < 45000) {
+          results.scheduledPms = { ok: true, throttled: true, message: "Using recent sync (<45s ago)." };
+        } else {
+          results.scheduledPms = ScheduledPmsSync.syncScheduledPms();
+        }
+      }
       return jsonOut({
         ok: true,
         tokenStatus: TokenService.getTokenStatus(),
@@ -2709,7 +2974,17 @@ function scheduledStatusSync(e) {
     out.tracking = TrackingSync.syncTracking();
   }
 
+  var spMinInterval = (activeWindow && !tokenStatus.isExpired) ? (10 * 60 * 1000) : (15 * 60 * 1000);
+  var lastSpMs = Number(AppConfig.getProp("ADUBZ_LAST_SCHEDULED_PMS_SYNC_MS", "0")) || 0;
+  if (!isTrigger || !lastSpMs || (Date.now() - lastSpMs) >= spMinInterval) {
+    out.scheduledPms = ScheduledPmsSync.syncScheduledPms();
+  }
+
   return out;
+}
+
+function scheduledPmsSync() {
+  return ScheduledPmsSync.syncScheduledPms();
 }
 
 function scheduledSyncAll() {
@@ -2717,6 +2992,7 @@ function scheduledSyncAll() {
     statusMonitor: StatusSync.syncStatusMonitor(),
     newTasks: NewTasksSync.syncNewTasks(),
     backlog: BacklogSync.syncBacklog(),
-    tracking: TrackingSync.syncTracking()
+    tracking: TrackingSync.syncTracking(),
+    scheduledPms: ScheduledPmsSync.syncScheduledPms()
   };
 }
