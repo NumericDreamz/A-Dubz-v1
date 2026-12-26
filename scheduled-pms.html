@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta name="theme-color" content="#0b0b0b">
+
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-Dubz v1 — Scheduled PMs</title>
+
+  <link rel="icon" href="favicon.ico" />
+  <link rel="stylesheet" href="css/styles.css?v=20261220_03" />
+  <link rel="stylesheet" href="css/nav.css?v=20260219_01" />
+
+  <style>
+    .spm-shell{
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 90px 18px 34px 18px;
+      box-sizing: border-box;
+    }
+
+    .spm-top{
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .spm-title{
+      font-size: 22px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      opacity: 0.92;
+      margin: 0 0 4px 0;
+    }
+
+    .spm-sub{
+      font-size: 12.5px;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .spm-controls{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+    }
+
+    .spm-techToggles{
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .spm-techBtn{
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel2);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      transition: opacity 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+    }
+
+    .spm-techBtn:hover{
+      transform: translateY(-1px);
+      border-color: var(--btnBorder);
+    }
+
+    .spm-techBtn.is-active{
+      border-color: rgba(56, 189, 248, 0.72);
+      background: rgba(14, 116, 144, 0.34);
+      color: #e0f2fe;
+    }
+
+    :root[data-theme="light"] .spm-techBtn.is-active{
+      background: rgba(224, 242, 254, 0.96);
+      border-color: rgba(2, 132, 199, 0.7);
+      color: #0c4a6e;
+    }
+
+    .spm-techBtn.is-hidden{
+      opacity: 0.48;
+      text-decoration: line-through;
+    }
+
+    .spm-techCount{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 20px;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 900;
+      background: rgba(0,0,0,0.28);
+    }
+
+    :root[data-theme="light"] .spm-techCount{
+      background: rgba(0,0,0,0.1);
+    }
+
+    .spm-days{
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .spm-dayCard{
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      padding: 14px 16px;
+    }
+
+    .spm-dayCard.is-today{
+      border-color: rgba(56, 189, 248, 0.58);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.22) inset;
+    }
+
+    .spm-dayHead{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+
+    :root[data-theme="light"] .spm-dayHead{
+      border-bottom-color: rgba(0,0,0,0.08);
+    }
+
+    .spm-dayTitle{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+    }
+
+    .spm-todayTag{
+      font-size: 10px;
+      font-weight: 900;
+      padding: 2px 7px;
+      border-radius: 999px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: rgba(14, 116, 144, 0.42);
+      border: 1px solid rgba(56, 189, 248, 0.72);
+      color: #e0f2fe;
+    }
+
+    :root[data-theme="light"] .spm-todayTag{
+      background: rgba(224, 242, 254, 0.96);
+      color: #0c4a6e;
+    }
+
+    .spm-dayCount{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 26px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 900;
+      background: var(--panel2);
+      border: 1px solid var(--border);
+    }
+
+    .spm-grid{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
+    }
+
+    .spm-taskCard{
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 11px 13px;
+      border-radius: 13px;
+      border: 1px solid var(--border);
+      background: var(--panel2);
+      color: var(--text);
+    }
+
+    .spm-taskTop{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .spm-taskNum{
+      font-size: 13px;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+    }
+
+    .spm-typePill{
+      font-size: 10px;
+      font-weight: 900;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(0,0,0,0.26);
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    :root[data-theme="light"] .spm-typePill{
+      background: rgba(0,0,0,0.08);
+      border-color: rgba(0,0,0,0.16);
+    }
+
+    .spm-asset{
+      font-size: 13px;
+      font-weight: 800;
+      line-height: 1.25;
+    }
+
+    .spm-desc{
+      font-size: 12px;
+      opacity: 0.86;
+      line-height: 1.3;
+    }
+
+    .spm-meta{
+      margin-top: auto;
+      padding-top: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      opacity: 0.8;
+    }
+
+    .spm-techPill{
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      background: rgba(14, 116, 144, 0.28);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #e0f2fe;
+    }
+
+    :root[data-theme="light"] .spm-techPill{
+      background: rgba(224, 242, 254, 0.9);
+      color: #0c4a6e;
+    }
+
+    .spm-empty{
+      padding: 16px;
+      border-radius: 14px;
+      border: 1px dashed var(--border);
+      font-size: 13px;
+      opacity: 0.78;
+      text-align: center;
+    }
+  </style>
+
+  <script src="js/config.js?v=20261218_01" defer></script>
+  <script src="js/storage.js?v=20261218_01" defer></script>
+  <script src="js/persistence.js?v=20261218_01" defer></script>
+  <script src="js/api.js?v=20261226_01" defer></script>
+  <script src="js/authPrompt.js?v=20261218_03" defer></script>
+  <script src="js/scheduledPmsPage.js?v=20261226_01" defer></script>
+</head>
+
+<body>
+  <div class="logo">
+    <img src="images/logo.png" alt="Company Logo">
+  </div>
+
+  <div id="atsEnvMarker" class="ats-env-marker" aria-label="Dataset"></div>
+
+  <div class="spm-shell">
+    <div class="spm-top">
+      <div>
+        <h1 class="spm-title">Scheduled PMs</h1>
+        <p class="spm-sub" id="spmWeekRange">Loading shift week (Monday – Sunday)…</p>
+      </div>
+      <button id="spmRefreshBtn" class="btn subtle" type="button">Refresh</button>
+    </div>
+
+    <div class="spm-controls">
+      <div id="spmTechToggles" class="spm-techToggles" role="group" aria-label="Toggle technicians">
+        <button type="button" class="spm-techBtn is-active" data-tech="Shelly Williams" aria-pressed="true">
+          <span>Shelly Williams</span>
+          <span class="spm-techCount" data-count-for="Shelly Williams">0</span>
+        </button>
+        <button type="button" class="spm-techBtn is-active" data-tech="Maxwell Sepulvado" aria-pressed="true">
+          <span>Maxwell Sepulvado</span>
+          <span class="spm-techCount" data-count-for="Maxwell Sepulvado">0</span>
+        </button>
+        <button type="button" class="spm-techBtn is-active" data-tech="Josh Lingle" aria-pressed="true">
+          <span>Josh Lingle</span>
+          <span class="spm-techCount" data-count-for="Josh Lingle">0</span>
+        </button>
+      </div>
+      <div id="spmTotalLabel" class="spm-sub">0 scheduled</div>
+    </div>
+
+    <div id="spmDays" class="spm-days">
+      <div class="spm-empty">Loading scheduled PMs &amp; PdMs…</div>
+    </div>
+  </div>
+
+  <script src="js/nav.js?v=20261218_01"></script>
+</body>
+</html>
