@@ -259,6 +259,30 @@
     return res;
   }
 
+  async function getScheduledPms(opts = {}) {
+    let syncWarning = "";
+    let syncResult = null;
+
+    if (opts.forceSync) {
+      try {
+        const sr = await syncModule("scheduledPms");
+        syncResult = sr?.results?.scheduledPms || null;
+        if (syncResult && syncResult.ok === false) {
+          syncWarning = syncResult.error || "Scheduled PMs API sync failed (showing cached Sheet data).";
+        }
+      } catch (err) {
+        syncWarning = err?.message || "Scheduled PMs API sync failed (showing cached Sheet data).";
+      }
+    }
+
+    const res = await jsonpCall("scheduled_pms");
+    if (res && typeof res === "object" && syncWarning) {
+      res.syncWarning = syncWarning;
+      res.syncResult = syncResult;
+    }
+    return res;
+  }
+
   async function addTrackedTask(taskNumber) {
     const res = await postAction("tracking_add", { taskNumber: String(taskNumber || "").trim() });
     if (res && res.authError && window.PortalApp?.AuthPrompt?.open) {
@@ -285,6 +309,7 @@
     getNewTasks,
     getBacklog,
     getTracking,
+    getScheduledPms,
     addTrackedTask,
     removeTrackedTask
   };
