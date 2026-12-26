@@ -72,6 +72,7 @@
     if (id === "care_convos") return "Care Convo";
     if (id === "efs") return "Eyes For Safety";
     if (id === "pulse_surv") return "Pulse Survey";
+    if (id === "training_2h") return "2 hours of training";
     return fallbackLabel || id;
   }
 
@@ -227,7 +228,7 @@
 /* ========================================================= */
 /* ================= Simple toggle metrics ================== */
 /* ========================================================= */
-const isToggleMetric = (id === "efs" || id === "pulse_surv");
+const isToggleMetric = (id === "efs" || id === "pulse_surv" || id === "training_2h");
 if (isToggleMetric) {
   const rawVal = getVal(state, key, id);
   const done = !!rawVal;
@@ -356,6 +357,13 @@ if (isToggleMetric) {
         extraMetrics.push({
           id: "pulse_surv",
           label: "Pulse Survey"
+        });
+      }
+
+      if (!existingIds.has("training_2h")) {
+        extraMetrics.push({
+          id: "training_2h",
+          label: "2 hours of training"
         });
       }
 
