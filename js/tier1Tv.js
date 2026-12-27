@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  console.log("[A-Dubz Tier1TV] build 2026-12-27_02 loaded");
+  console.log("[A-Dubz Tier1TV] build 2026-12-27_03 loaded");
 
   const STATUS_KEY = "backlog_status_map_v1";
   const BRIEFING_KEY = "portal_tier1_briefing_v1";
@@ -37,11 +37,14 @@
     selectedBlFlags: new Set(["awaiting_parts", "scheduled"]),
     selectedPmStates: new Set(["past_due", "due_today"]),
     inDashboard: false,
+    inPreview: false,
     pollTimer: null,
     statusItems: [],
     pastDueItems: [],
     newTaskItems: [],
-    backlogItems: []
+    backlogItems: [],
+    lastFilteredBacklog: [],
+    lastFilteredPms: []
   };
 
   function $(id) {
@@ -327,19 +330,32 @@
     return "";
   }
 
-  function renderPastDue(items) {
-    const titleEl = $("tvPmTitle");
-    if (titleEl) titleEl.textContent = formatPmTitle();
+  function filterBacklogItems(items) {
+    if (state.selectedBlFlags.size === 0) return [];
+    const statusMap = safeLoad(STATUS_KEY);
 
-    const inner = $("tvPmInner");
-    if (!inner) return;
+    const wanted = (Array.isArray(items) ? items : []).filter((it) => {
+      const subloc = String(it?.Sublocation || it?.subLocation || it?.sublocation || "").trim();
+      return matchesSelectedDepts(subloc);
+    }).map((it) => {
+      const taskNum = String(it?.["Task Number"] || it?.task || "").trim();
+      const manual = taskNum ? String(statusMap?.[taskNum] || "").trim() : "";
+      const eff = normalizeBacklogStatus(manual || it?.["Auto Status"] || "");
+      return { item: it, taskNum, eff };
+    }).filter(({ eff }) => state.selectedBlFlags.has(eff));
 
-    if (state.selectedPmStates.size === 0) {
-      setCount("tvPmCount", 0, "");
-      inner.innerHTML = `<div class="tv-empty">No PM / PdM filters selected.</div>`;
-      return;
-    }
+    wanted.sort((a, b) => {
+      const ra = a.eff === "awaiting_parts" ? 0 : 1;
+      const rb = b.eff === "awaiting_parts" ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      return String(a.taskNum).localeCompare(String(b.taskNum), undefined, { numeric: true });
+    });
 
+    return wanted;
+  }
+
+  function filterPmItems(items) {
+    if (state.selectedPmStates.size === 0) return [];
     const todayYmd = getTodayYmdChicago();
     const tomorrowYmd = addDaysToYmd(todayYmd, 1);
 
@@ -360,6 +376,249 @@
       const db = String(b.it?.["Compliance Finish"] || "");
       return da.localeCompare(db);
     });
+
+    return list;
+  }
+
+  function xmlEsc(val) {
+    return String(val ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&apos;");
+  }
+
+  function downloadXls(filename, sheetName, headers, rows) {
+    const safeSheet = xmlEsc(String(sheetName || "Sheet1").replace(/[\\/*?:[\]]/g, " ").slice(0, 31));
+    const headXml = headers.map((h) =>
+      `<Cell ss:StyleID="hdr"><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`
+    ).join("");
+    const bodyXml = rows.map((row) =>
+      `<Row>${row.map((v) =>
+        `<Cell><Data ss:Type="String">${xmlEsc(v)}</Data></Cell>`
+      ).join("")}</Row>`
+    ).join("");
+
+    const xml =
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+      `<?mso-application progid="Excel.Sheet"?>` +
+      `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"` +
+      ` xmlns:o="urn:schemas-microsoft-com:office:office"` +
+      ` xmlns:x="urn:schemas-microsoft-com:office:excel"` +
+      ` xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+      `<Styles>` +
+      `<Style ss:ID="Default" ss:Name="Normal"><Font ss:Size="10" ss:FontName="Calibri"/></Style>` +
+      `<Style ss:ID="hdr"><Font ss:Bold="1" ss:Size="10" ss:FontName="Calibri" ss:Color="#FFFFFF"/>` +
+      `<Interior ss:Color="#1F2937" ss:Pattern="Solid"/></Style>` +
+      `</Styles>` +
+      `<Worksheet ss:Name="${safeSheet}">` +
+      `<Table>` +
+      `<Row>${headXml}</Row>` +
+      bodyXml +
+      `</Table>` +
+      `<WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">` +
+      `<FreezePanes/><FrozenNoSplit/><SplitHorizontal>1</SplitHorizontal><TopRowBottomPane>1</TopRowBottomPane>` +
+      `</WorksheetOptions>` +
+      `</Worksheet></Workbook>`;
+
+    const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportBacklogXls() {
+    const rows = state.lastFilteredBacklog;
+    if (!rows.length) return;
+    const todayYmd = getTodayYmdChicago();
+    const headers = [
+      "Task Number", "Status Flag", "Description", "Asset Description",
+      "Sublocation", "Promised By Date", "Task Type", "WO"
+    ];
+    const data = rows.map(({ item, taskNum, eff }) => [
+      taskNum,
+      pillMeta(eff).text,
+      item?.Description || item?.description || "",
+      item?.["Asset Description"] || item?.assetDescription || "",
+      item?.Sublocation || item?.subLocation || item?.sublocation || "",
+      item?.["Promised By Date"] || "",
+      item?.["Task Type"] || "",
+      item?.WO || item?.wo || ""
+    ]);
+    downloadXls(`adubz-backlog-preview-${todayYmd}.xls`, "Backlog Preview", headers, data);
+  }
+
+  function exportPmXls() {
+    const rows = state.lastFilteredPms;
+    if (!rows.length) return;
+    const todayYmd = getTodayYmdChicago();
+    const headers = [
+      "Task Number", "Due State", "Compliance Finish", "Assigned Tech",
+      "Asset Description", "Sublocation", "Description", "Task Type", "WO", "Status"
+    ];
+    const data = rows.map(({ it, dueState }) => [
+      it?.["Task Number"] || "",
+      dueState === "past_due" ? "PAST DUE" : dueState === "due_today" ? "DUE TODAY" : "DUE TOMORROW",
+      it?.["Compliance Finish"] || "",
+      it?.["Assigned Tech"] || "Unassigned",
+      it?.["Asset Description"] || "",
+      it?.Sublocation || it?.subLocation || it?.sublocation || "",
+      it?.Description || "",
+      it?.["Task Type"] || "",
+      it?.WO || "",
+      it?.Status || ""
+    ]);
+    downloadXls(`adubz-pms-preview-${todayYmd}.xls`, "Due PMs Preview", headers, data);
+  }
+
+  function renderPreview() {
+    const deptLabel = activeDeptLabels().join(" • ") || "No departments selected";
+    const deptEl = $("tvPreviewDeptLabel");
+    if (deptEl) deptEl.textContent = deptLabel;
+
+    // Backlog Preview
+    const blTitleEl = $("tvPvBacklogTitle");
+    if (blTitleEl) blTitleEl.textContent = formatBacklogTitle();
+    const blRows = filterBacklogItems(state.backlogItems);
+    state.lastFilteredBacklog = blRows;
+    const blAttn = blRows.filter((w) => w.eff === "awaiting_parts").length;
+    setCount("tvPvBacklogCount", blRows.length, blAttn > 0 ? "alert" : (blRows.length === 0 ? "ok" : ""));
+    const blExportBtn = $("tvExportBacklogBtn");
+    if (blExportBtn) blExportBtn.disabled = blRows.length === 0;
+
+    const blBody = $("tvPvBacklogBody");
+    if (blBody) {
+      if (state.selectedBlFlags.size === 0) {
+        blBody.innerHTML = `<div class="tv-empty">No backlog flags selected.</div>`;
+      } else if (!blRows.length) {
+        blBody.innerHTML = `<div class="tv-empty is-clear">No Matching Backlog Items</div>`;
+      } else {
+        blBody.innerHTML = `
+          <div class="tv-pvTableWrap">
+            <table class="tv-pvTable">
+              <thead>
+                <tr>
+                  <th>Task #</th>
+                  <th>Flag</th>
+                  <th>Description</th>
+                  <th>Asset</th>
+                  <th>Sublocation</th>
+                  <th>Promised By</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${blRows.map(({ item, taskNum, eff }) => {
+                  const pill = pillMeta(eff);
+                  const desc = String(item?.Description || item?.description || "").trim() || "—";
+                  const asset = String(item?.["Asset Description"] || item?.assetDescription || "").trim() || "—";
+                  const subloc = String(item?.Sublocation || item?.subLocation || item?.sublocation || "").trim() || "—";
+                  const pbd = String(item?.["Promised By Date"] || "").trim() || "—";
+                  return `
+                    <tr>
+                      <td style="white-space:nowrap;font-weight:800;">#${esc(taskNum || "—")}</td>
+                      <td style="white-space:nowrap;"><span class="tv-pill ${pill.cls}">${esc(pill.text)}</span></td>
+                      <td>${esc(desc)}</td>
+                      <td>${esc(asset)}</td>
+                      <td style="white-space:nowrap;">${esc(subloc)}</td>
+                      <td style="white-space:nowrap;">${esc(pbd)}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+    }
+
+    // PM / PdM Preview
+    const pmTitleEl = $("tvPvPmTitle");
+    if (pmTitleEl) pmTitleEl.textContent = formatPmTitle();
+    const pmRows = filterPmItems(state.pastDueItems);
+    state.lastFilteredPms = pmRows;
+    const hasOverdue = pmRows.some((entry) => entry.dueState === "past_due");
+    setCount("tvPvPmCount", pmRows.length, hasOverdue ? "alert" : (pmRows.length === 0 ? "ok" : ""));
+    const pmExportBtn = $("tvExportPmBtn");
+    if (pmExportBtn) pmExportBtn.disabled = pmRows.length === 0;
+
+    const pmBody = $("tvPvPmBody");
+    if (pmBody) {
+      if (state.selectedPmStates.size === 0) {
+        pmBody.innerHTML = `<div class="tv-empty">No PM / PdM filters selected.</div>`;
+      } else if (!pmRows.length) {
+        pmBody.innerHTML = `<div class="tv-empty is-clear">All Selected PMs &amp; PdMs Current</div>`;
+      } else {
+        pmBody.innerHTML = `
+          <div class="tv-pvTableWrap">
+            <table class="tv-pvTable">
+              <thead>
+                <tr>
+                  <th>Task #</th>
+                  <th>State</th>
+                  <th>Due Date</th>
+                  <th>Assigned Tech</th>
+                  <th>Asset</th>
+                  <th>Sublocation</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pmRows.map(({ it, dueState }) => {
+                  const rowCls =
+                    dueState === "past_due" ? "is-overdue" :
+                    dueState === "due_today" ? "is-due-today" :
+                    "is-due-tomorrow";
+                  const pillTxt =
+                    dueState === "past_due" ? "PAST DUE" :
+                    dueState === "due_today" ? "DUE TODAY" :
+                    "DUE TOMORROW";
+                  const taskNum = String(it?.["Task Number"] || "").trim() || "—";
+                  const dueStr = formatDueShort(it?.["Compliance Finish"]);
+                  const tech = String(it?.["Assigned Tech"] || "").trim() || "Unassigned";
+                  const asset = String(it?.["Asset Description"] || "").trim() || "—";
+                  const subloc = String(it?.Sublocation || it?.subLocation || it?.sublocation || "").trim() || "—";
+                  const desc = String(it?.Description || "").trim() || "—";
+                  return `
+                    <tr class="${rowCls}">
+                      <td style="white-space:nowrap;font-weight:800;">#${esc(taskNum)}</td>
+                      <td style="white-space:nowrap;"><span class="tv-pill ${rowCls}">${pillTxt}</span></td>
+                      <td style="white-space:nowrap;">${esc(dueStr)}</td>
+                      <td style="white-space:nowrap;">${esc(tech)}</td>
+                      <td>${esc(asset)}</td>
+                      <td style="white-space:nowrap;">${esc(subloc)}</td>
+                      <td>${esc(desc)}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+    }
+  }
+
+  function renderPastDue(items) {
+    const titleEl = $("tvPmTitle");
+    if (titleEl) titleEl.textContent = formatPmTitle();
+
+    const inner = $("tvPmInner");
+    if (!inner) return;
+
+    if (state.selectedPmStates.size === 0) {
+      setCount("tvPmCount", 0, "");
+      inner.innerHTML = `<div class="tv-empty">No PM / PdM filters selected.</div>`;
+      return;
+    }
+
+    const list = filterPmItems(items);
+    state.lastFilteredPms = list;
 
     const hasOverdue = list.some((entry) => entry.dueState === "past_due");
     setCount("tvPmCount", list.length, hasOverdue ? "alert" : (list.length === 0 ? "ok" : ""));
@@ -447,24 +706,8 @@
       return;
     }
 
-    const statusMap = safeLoad(STATUS_KEY);
-
-    const wanted = (Array.isArray(items) ? items : []).filter((it) => {
-      const subloc = String(it?.Sublocation || it?.subLocation || it?.sublocation || "").trim();
-      return matchesSelectedDepts(subloc);
-    }).map((it) => {
-      const taskNum = String(it?.["Task Number"] || it?.task || "").trim();
-      const manual = taskNum ? String(statusMap?.[taskNum] || "").trim() : "";
-      const eff = normalizeBacklogStatus(manual || it?.["Auto Status"] || "");
-      return { item: it, taskNum, eff };
-    }).filter(({ eff }) => state.selectedBlFlags.has(eff));
-
-    wanted.sort((a, b) => {
-      const ra = a.eff === "awaiting_parts" ? 0 : 1;
-      const rb = b.eff === "awaiting_parts" ? 0 : 1;
-      if (ra !== rb) return ra - rb;
-      return String(a.taskNum).localeCompare(String(b.taskNum), undefined, { numeric: true });
-    });
+    const wanted = filterBacklogItems(items);
+    state.lastFilteredBacklog = wanted;
 
     const attnCount = wanted.filter((w) => w.eff === "awaiting_parts").length;
     setCount("tvBacklogCount", wanted.length, attnCount > 0 ? "alert" : (wanted.length === 0 ? "ok" : ""));
@@ -497,6 +740,7 @@
     renderPastDue(state.pastDueItems);
     renderNewTasks(state.newTaskItems);
     renderBacklog(state.backlogItems);
+    renderPreview();
   }
 
   async function refreshAll() {
@@ -581,6 +825,14 @@
         liveText.textContent = `Updated ${ts}`;
       }
     }
+
+    renderPreview();
+    const pvPill = $("tvPreviewLivePill");
+    const pvText = $("tvPreviewLiveText");
+    if (pvPill && pvText && livePill && liveText) {
+      pvPill.classList.toggle("is-warn", livePill.classList.contains("is-warn"));
+      pvText.textContent = liveText.textContent;
+    }
   }
 
   function tryEnterFullscreen() {
@@ -624,19 +876,23 @@
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
 
+    const noneSelected = state.selectedDepts.size === 0;
     const launchBtn = $("tvLaunchBtn");
-    if (launchBtn) {
-      launchBtn.disabled = state.selectedDepts.size === 0;
-    }
+    if (launchBtn) launchBtn.disabled = noneSelected;
+    const previewBtn = $("tvPreviewBtn");
+    if (previewBtn) previewBtn.disabled = noneSelected;
   }
 
   function showDashboard(requestFs) {
     if (state.selectedDepts.size === 0) return;
     state.inDashboard = true;
+    state.inPreview = false;
 
     const cfg = $("tvConfigScreen");
+    const pv = $("tvPreviewScreen");
     const root = $("tvRoot");
     if (cfg) cfg.hidden = true;
+    if (pv) pv.hidden = true;
     if (root) root.hidden = false;
 
     if (requestFs) tryEnterFullscreen();
@@ -651,11 +907,33 @@
     }
   }
 
-  function showConfig() {
+  function showPreview() {
+    if (state.selectedDepts.size === 0) return;
     state.inDashboard = false;
+    state.inPreview = true;
+
     const cfg = $("tvConfigScreen");
     const root = $("tvRoot");
+    const pv = $("tvPreviewScreen");
+    if (cfg) cfg.hidden = true;
     if (root) root.hidden = true;
+    if (pv) {
+      pv.hidden = false;
+      pv.scrollTop = 0;
+    }
+
+    renderAllCached();
+    refreshAll();
+  }
+
+  function showConfig() {
+    state.inDashboard = false;
+    state.inPreview = false;
+    const cfg = $("tvConfigScreen");
+    const root = $("tvRoot");
+    const pv = $("tvPreviewScreen");
+    if (root) root.hidden = true;
+    if (pv) pv.hidden = true;
     if (cfg) cfg.hidden = false;
     syncConfigUI();
     tryExitFullscreen();
@@ -720,6 +998,26 @@
     const launchBtn = $("tvLaunchBtn");
     if (launchBtn) {
       launchBtn.addEventListener("click", () => showDashboard(true));
+    }
+
+    const previewBtn = $("tvPreviewBtn");
+    if (previewBtn) {
+      previewBtn.addEventListener("click", () => showPreview());
+    }
+
+    const previewBackBtn = $("tvPreviewBackBtn");
+    if (previewBackBtn) {
+      previewBackBtn.addEventListener("click", () => showConfig());
+    }
+
+    const exportBlBtn = $("tvExportBacklogBtn");
+    if (exportBlBtn) {
+      exportBlBtn.addEventListener("click", () => exportBacklogXls());
+    }
+
+    const exportPmBtn = $("tvExportPmBtn");
+    if (exportPmBtn) {
+      exportPmBtn.addEventListener("click", () => exportPmXls());
     }
 
     // Days Since Last Recordable Incident number serves as the Back button to configuration
