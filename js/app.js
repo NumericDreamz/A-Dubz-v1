@@ -24,7 +24,6 @@
         ]
       });
 
-      window.PortalWidgets.Daily?.init("daily-metrics-slot");
       window.PortalWidgets.Weekly?.init("weekly-metrics-slot");
       window.PortalWidgets.RecentTasks?.init("recent-tasks-slot");
       window.PortalWidgets.NewTasks?.init("new-tasks-slot");
