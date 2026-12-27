@@ -182,16 +182,25 @@
       border-color: rgba(255,255,255,0.42);
     }
 
+    .tv-actionRow{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 14px;
+    }
+
     .tv-launchBtn{
       appearance: none;
       cursor: pointer;
-      width: min(360px, 100%);
-      padding: 18px 28px;
+      min-width: 240px;
+      flex: 1 1 240px;
+      max-width: 320px;
+      padding: 18px 26px;
       border-radius: 16px;
       border: 1px solid rgba(74, 222, 128, 0.85);
       background: linear-gradient(180deg, #16a34a 0%, #15803d 100%);
       color: #ffffff;
-      font-size: clamp(18px, 1.4vw, 22px);
+      font-size: clamp(17px, 1.35vw, 21px);
       font-weight: 900;
       letter-spacing: 0.08em;
       text-transform: uppercase;
@@ -208,6 +217,205 @@
       opacity: 0.45;
       cursor: not-allowed;
       box-shadow: none;
+    }
+
+    .tv-previewBtn{
+      appearance: none;
+      cursor: pointer;
+      min-width: 180px;
+      flex: 0 1 200px;
+      padding: 18px 24px;
+      border-radius: 16px;
+      border: 1px solid rgba(255,255,255,0.28);
+      background: rgba(255,255,255,0.08);
+      color: #f3f5f8;
+      font-size: clamp(17px, 1.35vw, 21px);
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      transition: transform 120ms ease, background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+
+    .tv-previewBtn:hover:not(:disabled){
+      background: rgba(255,255,255,0.14);
+      border-color: rgba(255,255,255,0.48);
+      transform: translateY(-1px);
+    }
+
+    .tv-previewBtn:disabled{
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* ===== SCROLLABLE PREVIEW PAGE ===== */
+    .tv-preview{
+      position: fixed;
+      inset: 0;
+      z-index: 15;
+      overflow-y: auto;
+      background: var(--bg);
+      padding: 18px 22px 36px 22px;
+    }
+
+    .tv-pvInner{
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .tv-pvHead{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding: 14px 18px;
+      border-radius: 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+
+    .tv-pvHeadLeft{
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .tv-pvBackBtn{
+      appearance: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 15px;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.24);
+      background: rgba(255,255,255,0.06);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .tv-pvBackBtn:hover{
+      background: rgba(255,255,255,0.13);
+      border-color: rgba(255,255,255,0.44);
+    }
+
+    .tv-pvTitle{
+      font-size: clamp(19px, 1.8vw, 26px);
+      font-weight: 900;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .tv-pvSub{
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+
+    .tv-pvSection{
+      border-radius: 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 16px 18px;
+    }
+
+    .tv-pvSectionHead{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 12px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+
+    .tv-pvSectionTitleWrap{
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .tv-pvExportBtn{
+      appearance: none;
+      cursor: pointer;
+      padding: 8px 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(74, 222, 128, 0.65);
+      background: rgba(22, 101, 52, 0.34);
+      color: #dcfce7;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      transition: background 120ms ease, opacity 120ms ease;
+    }
+
+    .tv-pvExportBtn:hover:not(:disabled){
+      background: rgba(22, 101, 52, 0.56);
+    }
+
+    .tv-pvExportBtn:disabled{
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .tv-pvTableWrap{
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .tv-pvTable{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    .tv-pvTable th{
+      text-align: left;
+      padding: 9px 10px;
+      font-size: 11.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+      white-space: nowrap;
+    }
+
+    .tv-pvTable td{
+      padding: 10px 10px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      vertical-align: top;
+      line-height: 1.35;
+    }
+
+    .tv-pvTable tr:last-child td{
+      border-bottom: none;
+    }
+
+    .tv-pvTable tr.is-overdue{
+      background: rgba(128, 22, 22, 0.28);
+    }
+
+    .tv-pvTable tr.is-due-today{
+      background: rgba(148, 66, 8, 0.22);
+    }
+
+    .tv-pvTable tr.is-due-tomorrow{
+      background: rgba(12, 74, 110, 0.22);
     }
 
     .tv-configHint{
@@ -786,7 +994,7 @@
   <script src="js/storage.js?v=20261218_01" defer></script>
   <script src="js/persistence.js?v=20261218_01" defer></script>
   <script src="js/api.js?v=20261227_02" defer></script>
-  <script src="js/tier1Tv.js?v=20261227_02" defer></script>
+  <script src="js/tier1Tv.js?v=20261227_03" defer></script>
 </head>
 <body>
   <!-- CONFIGURATION LANDING PAGE -->
@@ -829,8 +1037,56 @@
         </div>
       </div>
 
-      <button type="button" id="tvLaunchBtn" class="tv-launchBtn">Launch Dashboard</button>
+      <div class="tv-actionRow">
+        <button type="button" id="tvLaunchBtn" class="tv-launchBtn">Launch Dashboard</button>
+        <button type="button" id="tvPreviewBtn" class="tv-previewBtn">Preview</button>
+      </div>
       <div class="tv-configHint">Select the Days Since Last Recordable Incident number anytime to return here.</div>
+    </div>
+  </section>
+
+  <!-- SCROLLABLE PREVIEW PAGE (Backlog + Due PMs/PdMs with CSV exports) -->
+  <section id="tvPreviewScreen" class="tv-preview" aria-label="Configuration Preview" hidden>
+    <div class="tv-pvInner">
+      <header class="tv-pvHead">
+        <div class="tv-pvHeadLeft">
+          <button type="button" id="tvPreviewBackBtn" class="tv-pvBackBtn" aria-label="Back to configuration">← Back</button>
+          <div>
+            <div class="tv-pvTitle">Configuration Preview</div>
+            <div id="tvPreviewDeptLabel" class="tv-pvSub">200 • FAB • PRIME • HYDRO • COATINGS</div>
+          </div>
+        </div>
+        <div id="tvPreviewLivePill" class="tv-livePill">
+          <span class="tv-liveDot"></span>
+          <span id="tvPreviewLiveText">Loading…</span>
+        </div>
+      </header>
+
+      <section class="tv-pvSection" aria-label="Preview Backlog">
+        <div class="tv-pvSectionHead">
+          <div class="tv-pvSectionTitleWrap">
+            <div id="tvPvBacklogTitle" class="tv-panelTitle">Backlog — Attention Needed / Kitted</div>
+            <span id="tvPvBacklogCount" class="tv-count">0</span>
+          </div>
+          <button type="button" id="tvExportBacklogBtn" class="tv-pvExportBtn">Export XLS</button>
+        </div>
+        <div id="tvPvBacklogBody">
+          <div class="tv-empty">Loading backlog…</div>
+        </div>
+      </section>
+
+      <section class="tv-pvSection" aria-label="Preview Past Due PMs and PdMs">
+        <div class="tv-pvSectionHead">
+          <div class="tv-pvSectionTitleWrap">
+            <div id="tvPvPmTitle" class="tv-panelTitle">Past Due &amp; Due Today PMs / PdMs</div>
+            <span id="tvPvPmCount" class="tv-count">0</span>
+          </div>
+          <button type="button" id="tvExportPmBtn" class="tv-pvExportBtn">Export XLS</button>
+        </div>
+        <div id="tvPvPmBody">
+          <div class="tv-empty">Loading PMs…</div>
+        </div>
+      </section>
     </div>
   </section>
 
