@@ -23,6 +23,7 @@ var AppConfig = (function () {
     backlog: "backlogState",
     tracking: "trackingState",
     scheduledPms: "scheduledPms",
+    pastDue: "pastDue",
     syncHealth: "syncHealth"
   };
 
@@ -1116,6 +1117,34 @@ var SheetStore = (function () {
     return { ok: true, columns: headers, items: items, weekStartYmd: wk.startYmd, weekEndYmd: wk.endYmd, team: team };
   }
 
+  function readPastDue(limit) {
+    var sheet = AppConfig.getSpreadsheet().getSheetByName(AppConfig.SHEETS.pastDue);
+    if (!sheet) return { ok: true, columns: PastDueSync.HEADERS, items: [] };
+
+    var values = sheet.getDataRange().getValues();
+    if (!values.length) return { ok: true, columns: PastDueSync.HEADERS, items: [] };
+
+    var headers = values[0].map(function (c, i) {
+      var s = String(c || "").trim();
+      return s || ("col" + (i + 1));
+    });
+    if (values.length < 2) return { ok: true, columns: headers, items: [] };
+
+    var max = Math.min(values.length - 1, Math.max(1, limit || 500));
+    var items = [];
+    for (var r = 1; r < values.length && items.length < max; r++) {
+      var row = values[r] || [];
+      var hasAny = row.some(function (cell) { return String(cell !== null && cell !== undefined ? cell : "").trim() !== ""; });
+      if (!hasAny) continue;
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        obj[headers[c]] = toDisplayValue(row[c]);
+      }
+      items.push(obj);
+    }
+    return { ok: true, columns: headers, items: items };
+  }
+
   return {
     readKvState: readKvState,
     readKvKey: readKvKey,
@@ -1126,6 +1155,7 @@ var SheetStore = (function () {
     readBacklog: readBacklog,
     readTracking: readTracking,
     readScheduledPms: readScheduledPms,
+    readPastDue: readPastDue,
     replaceTableRows: replaceTableRows,
     replaceTableRowsIfChanged: replaceTableRowsIfChanged
   };
@@ -2721,6 +2751,204 @@ var ScheduledPmsSync = (function () {
   };
 })();
 
+/* ============================================================================
+ * 6e. PastDueSync (ALL departments: 200, FAB, PRIME, HYDRO, COATINGS -> pastDue)
+ *    Tracks open PMs & PdMs with compliancefinishdt <= tomorrow (America/Chicago)
+ * ============================================================================ */
+var PastDueSync = (function () {
+  var MODULE_NAME = "pastDue";
+  var HEADERS = [
+    "Task Number", "WO", "Description", "Task Type", "Compliance Finish",
+    "Due State", "Assigned Tech", "Asset ID", "Asset Description", "Sublocation",
+    "Building Location", "Status", "Priority", "Team"
+  ];
+
+  function extractYmd(rawDt) {
+    var s = String(rawDt || "").trim();
+    if (!s) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    var isoDateOnly = s.match(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?(?:Z|[+-]00:00)?$/i);
+    if (isoDateOnly) return isoDateOnly[1];
+    var ms = Date.parse(s);
+    if (!ms || isNaN(ms)) return s.slice(0, 10);
+    return Utilities.formatDate(new Date(ms), "America/Chicago", "yyyy-MM-dd");
+  }
+
+  function addDaysToYmd(ymd, days) {
+    var m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return "";
+    var dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    var y = dt.getUTCFullYear();
+    var mo = String(dt.getUTCMonth() + 1);
+    if (mo.length < 2) mo = "0" + mo;
+    var d = String(dt.getUTCDate());
+    if (d.length < 2) d = "0" + d;
+    return y + "-" + mo + "-" + d;
+  }
+
+  function isPmOrPdmTask(raw) {
+    var meta = (raw && raw.meta) || {};
+    if (meta.isDeleted) return false;
+    if (EfpTaskHelpers.isClosedOrCanceled(raw)) return false;
+
+    var o = (raw && raw.obj) ? raw.obj : (raw || {});
+    var gp = o.gridproperties || {};
+    var wo = gp.workorder || {};
+
+    var oType = String(o.type || "").trim().toLowerCase();
+    var woType = String(wo.type || "").trim().toLowerCase();
+    if (oType === "pm" || oType === "pd" || oType === "pdm") return true;
+    if (!oType && (woType === "pm" || woType === "pd" || woType === "pdm")) return true;
+
+    var desc = String(HttpClient.pick(o, ["description"]) || "").trim().toLowerCase();
+    var descNoPrefix = desc.replace(/^(?:0?564|200)[\s_-]+/, "");
+    if (/^(?:pdm|mhm)\b/.test(desc) || /^(?:pdm|mhm)\b/.test(descNoPrefix)) return true;
+    return false;
+  }
+
+  function classifyDueState(dueYmd, todayYmd, tomorrowYmd) {
+    if (!dueYmd) return "";
+    if (dueYmd < todayYmd) return "past_due";
+    if (dueYmd === todayYmd) return "due_today";
+    if (dueYmd === tomorrowYmd) return "due_tomorrow";
+    return "";
+  }
+
+  function extractAssignedTech(gp, peopleMap) {
+    var list = (gp && Array.isArray(gp.skillsets)) ? gp.skillsets : [];
+    var names = [];
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i] || {};
+      var full = [s.firstname || "", s.lastname || ""]
+        .map(function (p) { return String(p).trim(); })
+        .filter(Boolean)
+        .join(" ");
+      if (!full && s.technicianid && peopleMap) {
+        full = String(peopleMap[String(s.technicianid).trim().toLowerCase()] || "").trim();
+      }
+      if (!full) continue;
+      var key = full.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      names.push(full);
+    }
+    return names.join(", ");
+  }
+
+  function mapPastDueItem(raw, dueYmd, dueState, peopleMap) {
+    var r = raw || {};
+    var o = (r.obj && typeof r.obj === "object") ? r.obj : r;
+    var gp = o.gridproperties || {};
+    var ae = gp.assignedentity || {};
+    var wo = gp.workorder || {};
+
+    var taskNum = HttpClient.pick(o, ["displayid"]) || HttpClient.pick(gp, ["displayidnumber"]) || HttpClient.pick(r, ["displayid", "id"]);
+    var woNum = HttpClient.pick(wo, ["displayidnumber"]) || HttpClient.pick(o, ["workorderid"]);
+    var taskType = String(HttpClient.pick(o, ["type"]) || HttpClient.pick(wo, ["type"]) || "").trim().toUpperCase();
+    var statusText = [o.status || "", o.statusreason || ""].filter(function (s) { return String(s).trim() !== ""; }).join(" — ");
+    var assignedTech = extractAssignedTech(gp, peopleMap);
+
+    return [
+      taskNum,
+      woNum,
+      HttpClient.pick(o, ["description"]),
+      taskType,
+      dueYmd,
+      dueState,
+      assignedTech,
+      HttpClient.pick(ae, ["secondaryid", "displayid"]),
+      HttpClient.pick(ae, ["description"]) || HttpClient.pick(ae, ["sublocationname"]),
+      HttpClient.pick(ae, ["sublocationname"]),
+      HttpClient.pick(ae, ["buildinglocation"]),
+      statusText || HttpClient.pick(wo, ["status"]),
+      HttpClient.pick(wo, ["priority"]) || HttpClient.pick(o, ["priority"]),
+      HttpClient.pick(gp, ["teamname", "teamdisplayid"]) || HttpClient.pick(r, ["partition_key"])
+    ];
+  }
+
+  function syncPastDue() {
+    var result;
+    try {
+      var res = HttpClient.fetchODataTasks({
+        maxPages: 12,
+        top: 100,
+        extraFilter: "(obj/type eq 'pm') or (obj/type eq 'pd') or (obj/type eq 'pdm')"
+      });
+      if (!res.ok && !res.authError && res.httpStatus === 400) {
+        res = HttpClient.fetchODataTasks({ maxPages: 12, top: 100 });
+      }
+
+      if (!res.ok) {
+        result = res;
+      } else {
+        var now = new Date();
+        var todayYmd = Utilities.formatDate(now, "America/Chicago", "yyyy-MM-dd");
+        var tomorrowYmd = addDaysToYmd(todayYmd, 1);
+
+        var allRows = Array.isArray(res.rows) ? res.rows : [];
+        var candidates = [];
+        var seenIds = {};
+        for (var i = 0; i < allRows.length; i++) {
+          var t = allRows[i];
+          if (!isPmOrPdmTask(t)) continue;
+          var o = (t && t.obj) ? t.obj : (t || {});
+          var dueYmd = extractYmd(o.compliancefinishdt);
+          var dueState = classifyDueState(dueYmd, todayYmd, tomorrowYmd);
+          if (!dueState) continue;
+
+          var tid = String(t.id || o.id || o.displayid || "").trim().toLowerCase();
+          if (!tid || seenIds[tid]) continue;
+          seenIds[tid] = true;
+          candidates.push({ raw: t, dueYmd: dueYmd, dueState: dueState });
+        }
+
+        candidates.sort(function (a, b) {
+          if (a.dueYmd !== b.dueYmd) return a.dueYmd < b.dueYmd ? -1 : 1;
+          var oa = (a.raw && a.raw.obj) ? a.raw.obj : (a.raw || {});
+          var ob = (b.raw && b.raw.obj) ? b.raw.obj : (b.raw || {});
+          var na = Number(oa.displayid || (oa.gridproperties && oa.gridproperties.displayidnumber) || 0) || 0;
+          var nb = Number(ob.displayid || (ob.gridproperties && ob.gridproperties.displayidnumber) || 0) || 0;
+          return na - nb;
+        });
+
+        var peopleMap = candidates.length ? EfpTaskHelpers.getPeopleNameMap() : {};
+        var rows = candidates.map(function (c) {
+          return mapPastDueItem(c.raw, c.dueYmd, c.dueState, peopleMap);
+        });
+
+        var writeRes = SheetStore.replaceTableRowsIfChanged(
+          AppConfig.SHEETS.pastDue,
+          HEADERS,
+          rows,
+          "ADUBZ_LAST_PAST_DUE_HASH",
+          rows
+        );
+        try { AppConfig.setProp("ADUBZ_LAST_PAST_DUE_SYNC_MS", String(Date.now())); } catch (_) {}
+        result = {
+          ok: true,
+          httpStatus: res.httpStatus,
+          recordCount: rows.length,
+          skippedSheetWrite: Boolean(writeRes && writeRes.skippedSheetWrite)
+        };
+      }
+    } catch (err) {
+      result = {
+        ok: false,
+        httpStatus: (err && err.httpStatus) || 0,
+        authError: Boolean(err && err.authError),
+        error: String(err && err.message ? err.message : err)
+      };
+    }
+
+    try { SyncHealth.recordModuleHealth(MODULE_NAME, result); } catch (_) {}
+    return result;
+  }
+
+  return { HEADERS: HEADERS, syncPastDue: syncPastDue };
+})();
+
 function jsonOut(obj, callbackName) {
   var json = JSON.stringify(obj);
   if (callbackName && /^[A-Za-z0-9_.$]+$/.test(callbackName)) {
@@ -2782,6 +3010,10 @@ function doGet(e) {
     }
     if (action === "scheduled_pms" || action === "scheduledpms") {
       return jsonOut(SheetStore.readScheduledPms(), cb);
+    }
+    if (action === "past_due" || action === "pastdue") {
+      var pdLimit = parseInt(String(p.limit || "500"), 10);
+      return jsonOut(SheetStore.readPastDue(pdLimit), cb);
     }
     if (action === "sync_health") {
       return jsonOut({
@@ -2898,6 +3130,14 @@ function doPost(e) {
           results.scheduledPms = ScheduledPmsSync.syncScheduledPms();
         }
       }
+      if (target === "all" || target === "pastdue" || target === "past_due") {
+        var lastPdMs = Number(AppConfig.getProp("ADUBZ_LAST_PAST_DUE_SYNC_MS", "0")) || 0;
+        if (!forceSync && lastPdMs > 0 && (Date.now() - lastPdMs) < 45000) {
+          results.pastDue = { ok: true, throttled: true, message: "Using recent sync (<45s ago)." };
+        } else {
+          results.pastDue = PastDueSync.syncPastDue();
+        }
+      }
       return jsonOut({
         ok: true,
         tokenStatus: TokenService.getTokenStatus(),
@@ -2980,11 +3220,21 @@ function scheduledStatusSync(e) {
     out.scheduledPms = ScheduledPmsSync.syncScheduledPms();
   }
 
+  var pdMinInterval = (activeWindow && !tokenStatus.isExpired) ? (10 * 60 * 1000) : (15 * 60 * 1000);
+  var lastPdMs = Number(AppConfig.getProp("ADUBZ_LAST_PAST_DUE_SYNC_MS", "0")) || 0;
+  if (!isTrigger || !lastPdMs || (Date.now() - lastPdMs) >= pdMinInterval) {
+    out.pastDue = PastDueSync.syncPastDue();
+  }
+
   return out;
 }
 
 function scheduledPmsSync() {
   return ScheduledPmsSync.syncScheduledPms();
+}
+
+function scheduledPastDueSync() {
+  return PastDueSync.syncPastDue();
 }
 
 function scheduledSyncAll() {
@@ -2993,6 +3243,7 @@ function scheduledSyncAll() {
     newTasks: NewTasksSync.syncNewTasks(),
     backlog: BacklogSync.syncBacklog(),
     tracking: TrackingSync.syncTracking(),
-    scheduledPms: ScheduledPmsSync.syncScheduledPms()
+    scheduledPms: ScheduledPmsSync.syncScheduledPms(),
+    pastDue: PastDueSync.syncPastDue()
   };
 }
