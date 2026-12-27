@@ -37,8 +37,9 @@
     if (status === "in_progress")    return { cls: "backlogStatus-in_progress",    text: "In Progress" };
     if (status === "on_order")       return { cls: "backlogStatus-on_order",       text: "On Order" };
     if (status === "contractor")     return { cls: "backlogStatus-contractor",     text: "Contractor" };
-    if (status === "scheduled")      return { cls: "backlogStatus-scheduled",      text: "Scheduled" };
+    if (status === "scheduled")      return { cls: "backlogStatus-scheduled",      text: "Kitted" };
     if (status === "complete")       return { cls: "backlogStatus-complete",       text: "Complete" };
+    if (status === "hold")           return { cls: "backlogStatus-hold",           text: "HOLD" };
     return { cls: "backlogStatus-awaiting_parts", text: "Attention Required" };
   }
 

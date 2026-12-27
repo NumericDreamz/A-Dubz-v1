@@ -89,8 +89,9 @@
     if (status === "in_progress")    return { cls: "backlogStatus-in_progress",    text: "In Progress" };
     if (status === "on_order")       return { cls: "backlogStatus-on_order",       text: "On Order" };
     if (status === "contractor")     return { cls: "backlogStatus-contractor",     text: "Contractor" };
-    if (status === "scheduled")      return { cls: "backlogStatus-scheduled",      text: "Scheduled" };
+    if (status === "scheduled")      return { cls: "backlogStatus-scheduled",      text: "Kitted" };
     if (status === "complete")       return { cls: "backlogStatus-complete",       text: "Complete" };
+    if (status === "hold")           return { cls: "backlogStatus-hold",           text: "HOLD" };
     return null;
   }
 
@@ -195,7 +196,7 @@
   }
 
   function applyStatusToRow(rowEl, status) {
-    rowEl.classList.remove("status-awaiting_parts", "status-in_progress", "status-on_order", "status-contractor", "status-scheduled", "status-complete");
+    rowEl.classList.remove("status-awaiting_parts", "status-in_progress", "status-on_order", "status-contractor", "status-scheduled", "status-complete", "status-hold");
     if (status) rowEl.classList.add("status-" + status);
 
     const slot = rowEl.querySelector(".backlogStatusSlot");
