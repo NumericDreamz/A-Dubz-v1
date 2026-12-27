@@ -66,17 +66,32 @@
     }
 
     .tv-configCard{
-      width: min(760px, 100%);
-      padding: 36px 40px;
+      width: min(820px, 100%);
+      padding: 32px 38px;
       border-radius: 24px;
       background: rgba(17, 20, 25, 0.96);
       border: 1px solid rgba(255,255,255,0.14);
       box-shadow: 0 24px 70px rgba(0,0,0,0.65);
       text-align: center;
+      max-height: 94vh;
+      overflow-y: auto;
+    }
+
+    .tv-configSection{
+      margin-bottom: 20px;
+    }
+
+    .tv-configGroupLabel{
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 10px;
     }
 
     .tv-configTitle{
-      font-size: clamp(28px, 3vw, 42px);
+      font-size: clamp(26px, 2.8vw, 40px);
       font-weight: 900;
       letter-spacing: 0.08em;
       text-transform: uppercase;
@@ -84,8 +99,8 @@
     }
 
     .tv-configSub{
-      margin: 10px 0 28px 0;
-      font-size: clamp(14px, 1.15vw, 18px);
+      margin: 8px 0 22px 0;
+      font-size: clamp(13.5px, 1.05vw, 17px);
       font-weight: 600;
       color: var(--muted);
     }
@@ -94,33 +109,33 @@
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
-      gap: 14px;
-      margin-bottom: 22px;
+      gap: 10px;
+      margin-bottom: 12px;
     }
 
-    .tv-deptBtn{
+    .tv-toggleBtn{
       appearance: none;
       cursor: pointer;
-      min-width: 128px;
-      padding: 16px 22px;
-      border-radius: 16px;
+      min-width: 112px;
+      padding: 12px 18px;
+      border-radius: 14px;
       border: 2px solid rgba(255,255,255,0.18);
       background: rgba(255,255,255,0.04);
       color: rgba(243,245,248,0.72);
-      font-size: clamp(16px, 1.3vw, 20px);
+      font-size: clamp(14px, 1.1vw, 17px);
       font-weight: 900;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.05em;
       text-transform: uppercase;
       transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
     }
 
-    .tv-deptBtn:hover{
+    .tv-toggleBtn:hover{
       border-color: rgba(255,255,255,0.42);
       color: var(--text);
       transform: translateY(-1px);
     }
 
-    .tv-deptBtn.is-active{
+    .tv-toggleBtn.is-active{
       background: rgba(22, 101, 52, 0.42);
       border-color: rgba(74, 222, 128, 0.85);
       color: #dcfce7;
@@ -130,8 +145,22 @@
     .tv-configQuick{
       display: flex;
       justify-content: center;
-      gap: 14px;
-      margin-bottom: 28px;
+      gap: 12px;
+      margin-bottom: 4px;
+    }
+
+    .tv-configTwoCol{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin: 18px 0 24px 0;
+    }
+
+    .tv-configBox{
+      padding: 14px 16px;
+      border-radius: 16px;
+      background: rgba(255,255,255,0.025);
+      border: 1px solid rgba(255,255,255,0.08);
     }
 
     .tv-linkBtn{
@@ -328,7 +357,19 @@
     }
 
     .tv-panel.tv-fill{
-      flex: 1 1 auto;
+      flex: 1 1 0%;
+      min-height: 0;
+    }
+
+    /* Status Monitor always takes precedence over Backlog so ALL its entries stay visible */
+    .tv-panel.tv-priority{
+      flex: 0 0 auto;
+      overflow: visible;
+    }
+
+    .tv-panel.tv-priority .tv-body{
+      flex: 0 0 auto;
+      overflow: visible;
     }
 
     .tv-panelHead{
@@ -563,6 +604,11 @@
       border-color: rgba(245, 158, 11, 0.82);
     }
 
+    .tv-pmCard.is-due-tomorrow{
+      background: rgba(12, 74, 110, 0.52);
+      border-color: rgba(56, 189, 248, 0.78);
+    }
+
     .tv-pmTop{
       display: flex;
       align-items: center;
@@ -698,6 +744,12 @@
       color: #fef3c7;
     }
 
+    .tv-pill.is-due-tomorrow{
+      background: rgba(3, 105, 161, 0.52);
+      border-color: rgba(56, 189, 248, 0.82);
+      color: #e0f2fe;
+    }
+
     .tv-pill.is-sched,
     .tv-pill.is-done{
       background: rgba(22, 101, 52, 0.48);
@@ -734,7 +786,7 @@
   <script src="js/storage.js?v=20261218_01" defer></script>
   <script src="js/persistence.js?v=20261218_01" defer></script>
   <script src="js/api.js?v=20261227_02" defer></script>
-  <script src="js/tier1Tv.js?v=20261227_01" defer></script>
+  <script src="js/tier1Tv.js?v=20261227_02" defer></script>
 </head>
 <body>
   <!-- CONFIGURATION LANDING PAGE -->
@@ -743,17 +795,38 @@
       <h1 class="tv-configTitle">Tier 1 Dashboard</h1>
       <p class="tv-configSub">Select the departments to monitor on this TV</p>
 
-      <div id="tvDeptToggles" class="tv-deptGrid" role="group" aria-label="Department filters">
-        <button type="button" class="tv-deptBtn is-active" data-dept="200" aria-pressed="true">200</button>
-        <button type="button" class="tv-deptBtn is-active" data-dept="fab" aria-pressed="true">FAB</button>
-        <button type="button" class="tv-deptBtn is-active" data-dept="prime" aria-pressed="true">PRIME</button>
-        <button type="button" class="tv-deptBtn is-active" data-dept="hydro" aria-pressed="true">HYDRO</button>
-        <button type="button" class="tv-deptBtn is-active" data-dept="coatings" aria-pressed="true">COATINGS</button>
+      <div class="tv-configSection">
+        <div class="tv-configGroupLabel">Departments</div>
+        <div id="tvDeptToggles" class="tv-deptGrid" role="group" aria-label="Department filters">
+          <button type="button" class="tv-toggleBtn is-active" data-dept="200" aria-pressed="true">200</button>
+          <button type="button" class="tv-toggleBtn is-active" data-dept="fab" aria-pressed="true">FAB</button>
+          <button type="button" class="tv-toggleBtn is-active" data-dept="prime" aria-pressed="true">PRIME</button>
+          <button type="button" class="tv-toggleBtn is-active" data-dept="hydro" aria-pressed="true">HYDRO</button>
+          <button type="button" class="tv-toggleBtn is-active" data-dept="coatings" aria-pressed="true">COATINGS</button>
+        </div>
+        <div class="tv-configQuick">
+          <button type="button" id="tvSelectAllBtn" class="tv-linkBtn">Select All</button>
+          <button type="button" id="tvClearAllBtn" class="tv-linkBtn">Clear</button>
+        </div>
       </div>
 
-      <div class="tv-configQuick">
-        <button type="button" id="tvSelectAllBtn" class="tv-linkBtn">Select All</button>
-        <button type="button" id="tvClearAllBtn" class="tv-linkBtn">Clear</button>
+      <div class="tv-configTwoCol">
+        <div class="tv-configBox">
+          <div class="tv-configGroupLabel">Backlog Flags</div>
+          <div id="tvBacklogToggles" class="tv-deptGrid" role="group" aria-label="Backlog flag filters" style="margin-bottom:0;">
+            <button type="button" class="tv-toggleBtn is-active" data-blflag="awaiting_parts" aria-pressed="true">Attention Needed</button>
+            <button type="button" class="tv-toggleBtn is-active" data-blflag="scheduled" aria-pressed="true">Kitted</button>
+          </div>
+        </div>
+
+        <div class="tv-configBox">
+          <div class="tv-configGroupLabel">Past Due PMs / PdMs</div>
+          <div id="tvPmToggles" class="tv-deptGrid" role="group" aria-label="Past due PM filters" style="margin-bottom:0;">
+            <button type="button" class="tv-toggleBtn is-active" data-pmstate="past_due" aria-pressed="true">Past Due</button>
+            <button type="button" class="tv-toggleBtn is-active" data-pmstate="due_today" aria-pressed="true">Due Today</button>
+            <button type="button" class="tv-toggleBtn" data-pmstate="due_tomorrow" aria-pressed="false">Due Tomorrow</button>
+          </div>
+        </div>
       </div>
 
       <button type="button" id="tvLaunchBtn" class="tv-launchBtn">Launch Dashboard</button>
@@ -794,7 +867,7 @@
           </div>
         </section>
 
-        <section class="tv-panel" aria-label="Status Monitor">
+        <section class="tv-panel tv-priority" aria-label="Status Monitor">
           <div class="tv-panelHead">
             <div class="tv-panelTitle">Status Monitor</div>
             <div class="tv-panelMeta">
@@ -810,7 +883,7 @@
 
         <section class="tv-panel tv-fill" aria-label="Backlog Attention Required and Kitted">
           <div class="tv-panelHead">
-            <div class="tv-panelTitle">Backlog — Attention Req. / Kitted</div>
+            <div id="tvBacklogTitle" class="tv-panelTitle">Backlog — Attention Needed / Kitted</div>
             <div class="tv-panelMeta">
               <span id="tvBacklogCount" class="tv-count">0</span>
             </div>
@@ -855,7 +928,7 @@
 
         <section class="tv-panel tv-fill" aria-label="Past Due and Due Today PMs and PdMs">
           <div class="tv-panelHead">
-            <div class="tv-panelTitle">Past Due &amp; Due Today PMs / PdMs</div>
+            <div id="tvPmTitle" class="tv-panelTitle">Past Due &amp; Due Today PMs / PdMs</div>
             <div class="tv-panelMeta">
               <span id="tvPmCount" class="tv-count">0</span>
             </div>
