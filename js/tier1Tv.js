@@ -1,13 +1,12 @@
 (function () {
   "use strict";
 
-  console.log("[A-Dubz Tier1TV] build 2026-12-27_01 loaded");
+  console.log("[A-Dubz Tier1TV] build 2026-12-27_02 loaded");
 
   const STATUS_KEY = "backlog_status_map_v1";
   const BRIEFING_KEY = "portal_tier1_briefing_v1";
   const LTI_STORE_KEY = "portal_lti_base_ymd_v1";
   const LTI_DEFAULT_BASE_YMD = "2025-08-27"; // 481 days as of 2026-12-21
-  const DEPT_STORE_KEY = "adubz_tier1_tv_depts_v1";
   const POLL_MS = 60 * 1000;
 
   const DEPT_DEFS = [
@@ -19,8 +18,24 @@
   ];
   const VALID_DEPT_KEYS = new Set(DEPT_DEFS.map((d) => d.key));
 
+  const BL_FLAG_DEFS = [
+    { key: "awaiting_parts", label: "Attention Needed" },
+    { key: "scheduled",      label: "Kitted" }
+  ];
+  const VALID_BL_KEYS = new Set(BL_FLAG_DEFS.map((f) => f.key));
+
+  const PM_STATE_DEFS = [
+    { key: "past_due",     label: "Past Due" },
+    { key: "due_today",    label: "Due Today" },
+    { key: "due_tomorrow", label: "Due Tomorrow" }
+  ];
+  const VALID_PM_KEYS = new Set(PM_STATE_DEFS.map((s) => s.key));
+
+  // Strictly per-tab in-memory state (NO localStorage persistence for multi-screen setups)
   const state = {
     selectedDepts: new Set(DEPT_DEFS.map((d) => d.key)),
+    selectedBlFlags: new Set(["awaiting_parts", "scheduled"]),
+    selectedPmStates: new Set(["past_due", "due_today"]),
     inDashboard: false,
     pollTimer: null,
     statusItems: [],
@@ -56,30 +71,30 @@
     }
   }
 
-  function loadSavedDepts() {
+  function applyUrlParamsIfAny() {
     try {
       const params = new URLSearchParams(window.location.search);
-      const q = String(params.get("depts") || "").trim().toLowerCase();
-      if (q) {
-        const keys = q.split(",").map((s) => s.trim()).filter((k) => VALID_DEPT_KEYS.has(k));
-        if (keys.length) return new Set(keys);
+      const qDepts = String(params.get("depts") || "").trim().toLowerCase();
+      if (qDepts) {
+        const keys = qDepts.split(",").map((s) => s.trim()).filter((k) => VALID_DEPT_KEYS.has(k));
+        if (keys.length) state.selectedDepts = new Set(keys);
       }
-    } catch (_) {}
-
-    try {
-      const raw = JSON.parse(localStorage.getItem(DEPT_STORE_KEY) || "null");
-      if (Array.isArray(raw)) {
-        const keys = raw.map((k) => String(k || "").trim().toLowerCase()).filter((k) => VALID_DEPT_KEYS.has(k));
-        if (keys.length) return new Set(keys);
+      const qBl = String(params.get("bl") || "").trim().toLowerCase();
+      if (qBl) {
+        if (qBl === "none") state.selectedBlFlags = new Set();
+        else {
+          const keys = qBl.split(",").map((s) => s.trim()).filter((k) => VALID_BL_KEYS.has(k));
+          state.selectedBlFlags = new Set(keys);
+        }
       }
-    } catch (_) {}
-
-    return new Set(DEPT_DEFS.map((d) => d.key));
-  }
-
-  function saveSelectedDepts() {
-    try {
-      localStorage.setItem(DEPT_STORE_KEY, JSON.stringify(Array.from(state.selectedDepts)));
+      const qPm = String(params.get("pm") || "").trim().toLowerCase();
+      if (qPm) {
+        if (qPm === "none") state.selectedPmStates = new Set();
+        else {
+          const keys = qPm.split(",").map((s) => s.trim()).filter((k) => VALID_PM_KEYS.has(k));
+          state.selectedPmStates = new Set(keys);
+        }
+      }
     } catch (_) {}
   }
 
@@ -110,6 +125,14 @@
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     }
+  }
+
+  function addDaysToYmd(ymd, days) {
+    const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return "";
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
   }
 
   function formatDueShort(ymdRaw) {
@@ -214,6 +237,20 @@
     }
   }
 
+  function formatBacklogTitle() {
+    const labels = BL_FLAG_DEFS.filter((f) => state.selectedBlFlags.has(f.key)).map((f) => f.label);
+    if (!labels.length) return "Backlog";
+    return `Backlog — ${labels.join(" / ")}`;
+  }
+
+  function formatPmTitle() {
+    const labels = PM_STATE_DEFS.filter((s) => state.selectedPmStates.has(s.key)).map((s) => s.label);
+    if (!labels.length) return "PMs / PdMs";
+    if (labels.length === 1) return `${labels[0]} PMs / PdMs`;
+    if (labels.length === 2) return `${labels[0]} & ${labels[1]} PMs / PdMs`;
+    return `${labels[0]}, ${labels[1]} & ${labels[2]} PMs / PdMs`;
+  }
+
   function renderNotes() {
     const inner = $("tvNotesInner");
     if (!inner) return;
@@ -277,27 +314,54 @@
     }).join("");
   }
 
+  function classifyPmDueState(it, todayYmd, tomorrowYmd) {
+    const due = String(it?.["Compliance Finish"] || "").trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+      if (due < todayYmd) return "past_due";
+      if (due === todayYmd) return "due_today";
+      if (due === tomorrowYmd) return "due_tomorrow";
+      return "";
+    }
+    const st = String(it?.["Due State"] || "").trim().toLowerCase();
+    if (st === "past_due" || st === "due_today" || st === "due_tomorrow") return st;
+    return "";
+  }
+
   function renderPastDue(items) {
+    const titleEl = $("tvPmTitle");
+    if (titleEl) titleEl.textContent = formatPmTitle();
+
     const inner = $("tvPmInner");
     if (!inner) return;
+
+    if (state.selectedPmStates.size === 0) {
+      setCount("tvPmCount", 0, "");
+      inner.innerHTML = `<div class="tv-empty">No PM / PdM filters selected.</div>`;
+      return;
+    }
+
     const todayYmd = getTodayYmdChicago();
+    const tomorrowYmd = addDaysToYmd(todayYmd, 1);
 
-    const list = (Array.isArray(items) ? items : []).filter((it) => {
+    const list = (Array.isArray(items) ? items : []).map((it) => {
       const subloc = String(it?.Sublocation || it?.subLocation || it?.sublocation || "").trim();
-      if (!matchesSelectedDepts(subloc)) return false;
-      const due = String(it?.["Compliance Finish"] || "").trim().slice(0, 10);
-      const st = String(it?.["Due State"] || "").trim().toLowerCase();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(due)) return due <= todayYmd;
-      return st === "past_due" || st === "due_today";
+      const dueState = classifyPmDueState(it, todayYmd, tomorrowYmd);
+      return { it, subloc, dueState };
+    }).filter(({ subloc, dueState }) => {
+      return matchesSelectedDepts(subloc) && dueState && state.selectedPmStates.has(dueState);
     });
 
-    const hasOverdue = list.some((it) => {
-      const due = String(it?.["Compliance Finish"] || "").trim().slice(0, 10);
-      return /^\d{4}-\d{2}-\d{2}$/.test(due)
-        ? due < todayYmd
-        : String(it?.["Due State"] || "").trim().toLowerCase() === "past_due";
+    const rank = { past_due: 0, due_today: 1, due_tomorrow: 2 };
+    list.sort((a, b) => {
+      const ra = rank[a.dueState] ?? 9;
+      const rb = rank[b.dueState] ?? 9;
+      if (ra !== rb) return ra - rb;
+      const da = String(a.it?.["Compliance Finish"] || "");
+      const db = String(b.it?.["Compliance Finish"] || "");
+      return da.localeCompare(db);
     });
 
+    const hasOverdue = list.some((entry) => entry.dueState === "past_due");
     setCount("tvPmCount", list.length, hasOverdue ? "alert" : (list.length === 0 ? "ok" : ""));
 
     if (!list.length) {
@@ -305,21 +369,27 @@
       return;
     }
 
-    inner.innerHTML = list.map((it) => {
+    inner.innerHTML = list.map(({ it, dueState }) => {
       const taskNum = String(it?.["Task Number"] || "").trim() || "—";
       const asset = String(it?.["Asset Description"] || "").trim() || String(it?.Sublocation || "").trim() || "Asset";
       const tech = String(it?.["Assigned Tech"] || "").trim() || "Unassigned";
-      const dueRaw = String(it?.["Compliance Finish"] || "").trim().slice(0, 10);
-      const isOverdue = /^\d{4}-\d{2}-\d{2}$/.test(dueRaw)
-        ? dueRaw < todayYmd
-        : String(it?.["Due State"] || "").trim().toLowerCase() === "past_due";
       const dueStr = formatDueShort(it?.["Compliance Finish"]);
 
+      const cardCls =
+        dueState === "past_due" ? "is-overdue" :
+        dueState === "due_today" ? "is-due-today" :
+        "is-due-tomorrow";
+      const pillCls = cardCls;
+      const pillTxt =
+        dueState === "past_due" ? "PAST DUE" :
+        dueState === "due_today" ? "DUE TODAY" :
+        "DUE TOMORROW";
+
       return `
-        <div class="tv-pmCard ${isOverdue ? "is-overdue" : "is-due-today"}">
+        <div class="tv-pmCard ${cardCls}">
           <div class="tv-pmTop">
             <span class="tv-taskNum">#${esc(taskNum)}</span>
-            <span class="tv-pill ${isOverdue ? "is-overdue" : "is-due-today"}">${isOverdue ? "PAST DUE" : "DUE TODAY"}</span>
+            <span class="tv-pill ${pillCls}">${pillTxt}</span>
           </div>
           <div class="tv-asset">${esc(asset)}</div>
           <div class="tv-pmMeta">
@@ -365,8 +435,18 @@
   }
 
   function renderBacklog(items) {
+    const titleEl = $("tvBacklogTitle");
+    if (titleEl) titleEl.textContent = formatBacklogTitle();
+
     const inner = $("tvBacklogInner");
     if (!inner) return;
+
+    if (state.selectedBlFlags.size === 0) {
+      setCount("tvBacklogCount", 0, "");
+      inner.innerHTML = `<div class="tv-empty">No backlog flags selected.</div>`;
+      return;
+    }
+
     const statusMap = safeLoad(STATUS_KEY);
 
     const wanted = (Array.isArray(items) ? items : []).filter((it) => {
@@ -377,7 +457,7 @@
       const manual = taskNum ? String(statusMap?.[taskNum] || "").trim() : "";
       const eff = normalizeBacklogStatus(manual || it?.["Auto Status"] || "");
       return { item: it, taskNum, eff };
-    }).filter(({ eff }) => eff === "awaiting_parts" || eff === "scheduled");
+    }).filter(({ eff }) => state.selectedBlFlags.has(eff));
 
     wanted.sort((a, b) => {
       const ra = a.eff === "awaiting_parts" ? 0 : 1;
@@ -390,7 +470,7 @@
     setCount("tvBacklogCount", wanted.length, attnCount > 0 ? "alert" : (wanted.length === 0 ? "ok" : ""));
 
     if (!wanted.length) {
-      inner.innerHTML = `<div class="tv-empty is-clear">No Attention Required or Kitted Backlog Items</div>`;
+      inner.innerHTML = `<div class="tv-empty is-clear">No Matching Backlog Items</div>`;
       return;
     }
 
@@ -526,13 +606,24 @@
   }
 
   function syncConfigUI() {
-    const btns = Array.from(document.querySelectorAll(".tv-deptBtn[data-dept]"));
-    btns.forEach((btn) => {
-      const k = btn.getAttribute("data-dept");
-      const active = state.selectedDepts.has(k);
+    document.querySelectorAll(".tv-toggleBtn[data-dept]").forEach((btn) => {
+      const active = state.selectedDepts.has(btn.getAttribute("data-dept"));
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
+
+    document.querySelectorAll(".tv-toggleBtn[data-blflag]").forEach((btn) => {
+      const active = state.selectedBlFlags.has(btn.getAttribute("data-blflag"));
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+
+    document.querySelectorAll(".tv-toggleBtn[data-pmstate]").forEach((btn) => {
+      const active = state.selectedPmStates.has(btn.getAttribute("data-pmstate"));
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+
     const launchBtn = $("tvLaunchBtn");
     if (launchBtn) {
       launchBtn.disabled = state.selectedDepts.size === 0;
@@ -541,7 +632,6 @@
 
   function showDashboard(requestFs) {
     if (state.selectedDepts.size === 0) return;
-    saveSelectedDepts();
     state.inDashboard = true;
 
     const cfg = $("tvConfigScreen");
@@ -572,16 +662,41 @@
   }
 
   function wireControls() {
-    const group = $("tvDeptToggles");
-    if (group) {
-      group.addEventListener("click", (e) => {
-        const btn = e.target.closest(".tv-deptBtn[data-dept]");
+    const deptGroup = $("tvDeptToggles");
+    if (deptGroup) {
+      deptGroup.addEventListener("click", (e) => {
+        const btn = e.target.closest(".tv-toggleBtn[data-dept]");
         if (!btn) return;
         const k = btn.getAttribute("data-dept");
         if (!VALID_DEPT_KEYS.has(k)) return;
         if (state.selectedDepts.has(k)) state.selectedDepts.delete(k);
         else state.selectedDepts.add(k);
-        saveSelectedDepts();
+        syncConfigUI();
+      });
+    }
+
+    const blGroup = $("tvBacklogToggles");
+    if (blGroup) {
+      blGroup.addEventListener("click", (e) => {
+        const btn = e.target.closest(".tv-toggleBtn[data-blflag]");
+        if (!btn) return;
+        const k = btn.getAttribute("data-blflag");
+        if (!VALID_BL_KEYS.has(k)) return;
+        if (state.selectedBlFlags.has(k)) state.selectedBlFlags.delete(k);
+        else state.selectedBlFlags.add(k);
+        syncConfigUI();
+      });
+    }
+
+    const pmGroup = $("tvPmToggles");
+    if (pmGroup) {
+      pmGroup.addEventListener("click", (e) => {
+        const btn = e.target.closest(".tv-toggleBtn[data-pmstate]");
+        if (!btn) return;
+        const k = btn.getAttribute("data-pmstate");
+        if (!VALID_PM_KEYS.has(k)) return;
+        if (state.selectedPmStates.has(k)) state.selectedPmStates.delete(k);
+        else state.selectedPmStates.add(k);
         syncConfigUI();
       });
     }
@@ -590,7 +705,6 @@
     if (selectAllBtn) {
       selectAllBtn.addEventListener("click", () => {
         state.selectedDepts = new Set(DEPT_DEFS.map((d) => d.key));
-        saveSelectedDepts();
         syncConfigUI();
       });
     }
@@ -599,7 +713,6 @@
     if (clearAllBtn) {
       clearAllBtn.addEventListener("click", () => {
         state.selectedDepts.clear();
-        saveSelectedDepts();
         syncConfigUI();
       });
     }
@@ -617,13 +730,12 @@
   }
 
   async function boot() {
-    state.selectedDepts = loadSavedDepts();
+    applyUrlParamsIfAny();
     updateClock();
     setInterval(updateClock, 1000);
     syncConfigUI();
     wireControls();
 
-    // Auto-launch if URL explicitly passes view=tv (attempts fullscreen gracefully)
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get("view") === "tv") {
