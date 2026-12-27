@@ -283,6 +283,31 @@
     return res;
   }
 
+  async function getPastDue(opts = {}) {
+    const limit = Number(opts.limit || 500);
+    let syncWarning = "";
+    let syncResult = null;
+
+    if (opts.forceSync) {
+      try {
+        const sr = await syncModule("pastDue");
+        syncResult = sr?.results?.pastDue || null;
+        if (syncResult && syncResult.ok === false) {
+          syncWarning = syncResult.error || "Past Due API sync failed (showing cached Sheet data).";
+        }
+      } catch (err) {
+        syncWarning = err?.message || "Past Due API sync failed (showing cached Sheet data).";
+      }
+    }
+
+    const res = await jsonpCall("past_due", { limit });
+    if (res && typeof res === "object" && syncWarning) {
+      res.syncWarning = syncWarning;
+      res.syncResult = syncResult;
+    }
+    return res;
+  }
+
   async function addTrackedTask(taskNumber) {
     const res = await postAction("tracking_add", { taskNumber: String(taskNumber || "").trim() });
     if (res && res.authError && window.PortalApp?.AuthPrompt?.open) {
@@ -310,6 +335,7 @@
     getBacklog,
     getTracking,
     getScheduledPms,
+    getPastDue,
     addTrackedTask,
     removeTrackedTask
   };
