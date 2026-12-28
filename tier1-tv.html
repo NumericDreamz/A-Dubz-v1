@@ -570,6 +570,48 @@
       background: rgba(12, 74, 110, 0.22);
     }
 
+    .tv-pvTable tr.is-manual{
+      background: rgba(161, 98, 7, 0.16);
+    }
+
+    .tv-pvSelectWrap{
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+    }
+
+    .tv-pvSelect{
+      appearance: auto;
+      background: #171b22;
+      color: var(--text);
+      border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 10px;
+      padding: 6px 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      min-width: 158px;
+    }
+
+    .tv-pvSelect:focus{
+      outline: none;
+      border-color: rgba(74, 222, 128, 0.8);
+    }
+
+    .tv-pvSelect.is-manual{
+      border-color: rgba(250, 204, 21, 0.72);
+    }
+
+    .tv-pvManualTag{
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #fde68a;
+    }
+
     .tv-configHint{
       margin-top: 18px;
       font-size: 13px;
@@ -1146,7 +1188,7 @@
   <script src="js/storage.js?v=20261218_01" defer></script>
   <script src="js/persistence.js?v=20261218_01" defer></script>
   <script src="js/api.js?v=20261227_02" defer></script>
-  <script src="js/tier1Tv.js?v=20261228_03" defer></script>
+  <script src="js/tier1Tv.js?v=20261228_04" defer></script>
 </head>
 <body>
   <!-- CONFIGURATION LANDING PAGE -->
