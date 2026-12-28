@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  console.log("[A-Dubz Tier1TV] build 2026-12-27_03 loaded");
+  console.log("[A-Dubz Tier1TV] build 2026-12-28_01 loaded");
 
   const STATUS_KEY = "backlog_status_map_v1";
   const BRIEFING_KEY = "portal_tier1_briefing_v1";
@@ -254,11 +254,93 @@
     return `${labels[0]}, ${labels[1]} & ${labels[2]} PMs / PdMs`;
   }
 
+  function loadCommItems() {
+    const raw = safeLoad(BRIEFING_KEY);
+    return Array.isArray(raw?.items) ? raw.items : [];
+  }
+
+  function saveCommItems(items) {
+    const payload = { items: Array.isArray(items) ? items : [] };
+    const store = window.PortalApp?.Storage;
+    if (store && typeof store.save === "function") {
+      store.save(BRIEFING_KEY, payload);
+    } else {
+      try { localStorage.setItem(BRIEFING_KEY, JSON.stringify(payload)); } catch (_) {}
+    }
+  }
+
+  function renderConfigComm() {
+    const listEl = $("tvCommList");
+    if (!listEl) return;
+    const items = loadCommItems();
+
+    if (!items.length) {
+      listEl.innerHTML = `<div class="tv-commEmpty">No communication entries yet.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = items.map((it, idx) => {
+      const id = String(it?.id || `idx_${idx}`);
+      const text = String(it?.text || "").trim();
+      const isOff = Boolean(it?.completed);
+      return `
+        <div class="tv-commRow ${isOff ? "is-off" : ""}" data-comm-id="${esc(id)}">
+          <button type="button"
+                  class="tv-commToggle ${isOff ? "is-off" : ""}"
+                  data-comm-action="toggle"
+                  aria-pressed="${isOff ? "false" : "true"}"
+                  title="${isOff ? "Show on TV dashboards" : "Hide from TV dashboards"}">${isOff ? "Off" : "On"}</button>
+          <span class="tv-commText">${esc(text)}</span>
+          <button type="button"
+                  class="tv-commDel"
+                  data-comm-action="delete"
+                  aria-label="Delete communication entry"
+                  title="Delete entry">×</button>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function addCommItem(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text) return;
+    const items = loadCommItems().slice();
+    items.unshift({
+      id: "comm_" + Date.now() + "_" + Math.floor(Math.random() * 1e4),
+      text,
+      completed: false,
+      createdAt: Date.now()
+    });
+    saveCommItems(items);
+    renderConfigComm();
+    renderNotes();
+  }
+
+  function toggleCommItem(id) {
+    const items = loadCommItems().map((it, idx) => {
+      const curId = String(it?.id || `idx_${idx}`);
+      if (curId !== id) return it;
+      return { ...it, id: curId, completed: !Boolean(it?.completed) };
+    });
+    saveCommItems(items);
+    renderConfigComm();
+    renderNotes();
+  }
+
+  function deleteCommItem(id) {
+    const items = loadCommItems().filter((it, idx) => {
+      const curId = String(it?.id || `idx_${idx}`);
+      return curId !== id;
+    });
+    saveCommItems(items);
+    renderConfigComm();
+    renderNotes();
+  }
+
   function renderNotes() {
     const inner = $("tvNotesInner");
     if (!inner) return;
-    const raw = safeLoad(BRIEFING_KEY);
-    const items = Array.isArray(raw?.items) ? raw.items : [];
+    const items = loadCommItems().filter((it) => !Boolean(it?.completed));
     setCount("tvNotesCount", items.length, items.length > 0 ? "" : "ok");
 
     if (!items.length) {
@@ -268,11 +350,9 @@
 
     inner.innerHTML = items.map((it) => {
       const text = String(it?.text || "").trim();
-      const done = Boolean(it?.completed);
       return `
-        <div class="tv-noteRow ${done ? "is-done" : ""}">
+        <div class="tv-noteRow">
           <span>${esc(text)}</span>
-          ${done ? `<span class="tv-pill is-done">Done</span>` : ""}
         </div>
       `;
     }).join("");
@@ -753,6 +833,7 @@
       try { await store.init(); } catch (_) {}
     }
     updateLtiCount();
+    renderConfigComm();
     renderNotes();
 
     if (!efp) return;
@@ -936,6 +1017,7 @@
     if (pv) pv.hidden = true;
     if (cfg) cfg.hidden = false;
     syncConfigUI();
+    renderConfigComm();
     tryExitFullscreen();
   }
 
@@ -1025,6 +1107,32 @@
     if (ltiBtn) {
       ltiBtn.addEventListener("click", () => showConfig());
     }
+
+    // Persistent Communication module on Configuration page (synced via PortalStateKV)
+    const commForm = $("tvCommForm");
+    const commInput = $("tvCommInput");
+    if (commForm && commInput) {
+      commForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        addCommItem(commInput.value);
+        commInput.value = "";
+        commInput.focus();
+      });
+    }
+
+    const commList = $("tvCommList");
+    if (commList) {
+      commList.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-comm-action]");
+        if (!btn) return;
+        const row = btn.closest("[data-comm-id]");
+        if (!row) return;
+        const id = row.getAttribute("data-comm-id");
+        const act = btn.getAttribute("data-comm-action");
+        if (act === "toggle") toggleCommItem(id);
+        else if (act === "delete") deleteCommItem(id);
+      });
+    }
   }
 
   async function boot() {
@@ -1032,7 +1140,17 @@
     updateClock();
     setInterval(updateClock, 1000);
     syncConfigUI();
+    renderConfigComm();
     wireControls();
+
+    const store = window.PortalApp?.Storage;
+    if (store && typeof store.init === "function") {
+      try {
+        await store.init();
+        renderConfigComm();
+        renderNotes();
+      } catch (_) {}
+    }
 
     try {
       const params = new URLSearchParams(window.location.search);
