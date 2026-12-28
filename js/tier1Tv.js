@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  console.log("[A-Dubz Tier1TV] build 2026-12-28_02 loaded");
+  console.log("[A-Dubz Tier1TV] build 2026-12-28_03 loaded");
 
   const STATUS_KEY = "backlog_status_map_v1";
   const BRIEFING_KEY = "portal_tier1_briefing_v1";
@@ -919,28 +919,6 @@
     }
   }
 
-  function tryEnterFullscreen() {
-    try {
-      const el = document.documentElement;
-      if (document.fullscreenElement) return;
-      if (el.requestFullscreen) {
-        el.requestFullscreen().catch(() => {});
-      } else if (el.webkitRequestFullscreen) {
-        el.webkitRequestFullscreen();
-      }
-    } catch (_) {}
-  }
-
-  function tryExitFullscreen() {
-    try {
-      if (document.fullscreenElement && document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
-        document.webkitExitFullscreen();
-      }
-    } catch (_) {}
-  }
-
   function syncConfigUI() {
     document.querySelectorAll(".tv-toggleBtn[data-dept]").forEach((btn) => {
       const active = state.selectedDepts.has(btn.getAttribute("data-dept"));
@@ -967,7 +945,7 @@
     if (previewBtn) previewBtn.disabled = noneSelected;
   }
 
-  function showDashboard(requestFs) {
+  function showDashboard() {
     if (state.selectedDepts.size === 0) return;
     state.inDashboard = true;
     state.inPreview = false;
@@ -978,8 +956,6 @@
     if (cfg) cfg.hidden = true;
     if (pv) pv.hidden = true;
     if (root) root.hidden = false;
-
-    if (requestFs) tryEnterFullscreen();
 
     renderAllCached();
     refreshAll();
@@ -1021,7 +997,6 @@
     if (cfg) cfg.hidden = false;
     syncConfigUI();
     renderConfigComm();
-    tryExitFullscreen();
   }
 
   function wireControls() {
@@ -1082,7 +1057,7 @@
 
     const launchBtn = $("tvLaunchBtn");
     if (launchBtn) {
-      launchBtn.addEventListener("click", () => showDashboard(true));
+      launchBtn.addEventListener("click", () => showDashboard());
     }
 
     const previewBtn = $("tvPreviewBtn");
@@ -1158,7 +1133,7 @@
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get("view") === "tv") {
-        showDashboard(true);
+        showDashboard();
       }
     } catch (_) {}
   }
