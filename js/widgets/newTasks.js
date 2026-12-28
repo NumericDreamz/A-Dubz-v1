@@ -248,7 +248,10 @@
     const countEl = root.querySelector("#ntCount");
     if (!grid) return;
 
-    const items = Array.isArray(state.items) ? state.items : [];
+    const items = (Array.isArray(state.items) ? state.items : []).filter(it => {
+      const subloc = String(it?.Sublocation || it?.subLocation || it?.sublocation || "").trim().toUpperCase();
+      return !subloc.includes("200");
+    });
     if (countEl) countEl.textContent = String(items.length);
 
     if (state.error && !items.length) {
