@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  console.log("[A-Dubz Tier1TV] build 2026-12-28_03 loaded");
+  console.log("[A-Dubz Tier1TV] build 2026-12-28_04 loaded");
 
   const STATUS_KEY = "backlog_status_map_v1";
   const BRIEFING_KEY = "portal_tier1_briefing_v1";
@@ -30,6 +30,18 @@
     { key: "due_tomorrow", label: "Due Tomorrow" }
   ];
   const VALID_PM_KEYS = new Set(PM_STATE_DEFS.map((s) => s.key));
+
+  // Matches WEBZ v3 backlogPage.js manual flag dropdown options verbatim
+  const BACKLOG_STATUS_OPTIONS = [
+    { value: "",               label: "Auto" },
+    { value: "awaiting_parts", label: "Attention Required" },
+    { value: "in_progress",    label: "In Progress" },
+    { value: "on_order",       label: "On Order" },
+    { value: "contractor",     label: "Contractor" },
+    { value: "scheduled",      label: "Kitted" },
+    { value: "complete",       label: "Complete" },
+    { value: "hold",           label: "HOLD" }
+  ];
 
   // Strictly per-tab in-memory state (NO localStorage persistence for multi-screen setups)
   const state = {
@@ -410,8 +422,24 @@
     return "";
   }
 
-  function filterBacklogItems(items) {
-    if (state.selectedBlFlags.size === 0) return [];
+  function saveManualStatus(taskNum, rawVal) {
+    const key = String(taskNum || "").trim();
+    if (!key) return;
+    const val = String(rawVal || "").trim();
+    const cur = safeLoad(STATUS_KEY);
+    const next = (cur && typeof cur === "object") ? { ...cur } : {};
+    if (!val) delete next[key];
+    else next[key] = val;
+
+    const store = window.PortalApp?.Storage;
+    if (store && typeof store.save === "function") {
+      store.save(STATUS_KEY, next);
+    } else {
+      try { localStorage.setItem(STATUS_KEY, JSON.stringify(next)); } catch (_) {}
+    }
+  }
+
+  function filterBacklogItems(items, forPreview) {
     const statusMap = safeLoad(STATUS_KEY);
 
     const wanted = (Array.isArray(items) ? items : []).filter((it) => {
@@ -419,12 +447,26 @@
       return matchesSelectedDepts(subloc);
     }).map((it) => {
       const taskNum = String(it?.["Task Number"] || it?.task || "").trim();
-      const manual = taskNum ? String(statusMap?.[taskNum] || "").trim() : "";
-      const eff = normalizeBacklogStatus(manual || it?.["Auto Status"] || "");
-      return { item: it, taskNum, eff };
-    }).filter(({ eff }) => state.selectedBlFlags.has(eff));
+      const manualRaw = taskNum ? String(statusMap?.[taskNum] || "").trim() : "";
+      const manual = normalizeBacklogStatus(manualRaw);
+      const autoStatus = normalizeBacklogStatus(it?.["Auto Status"] || "");
+      const eff = manual || autoStatus;
+      return { item: it, taskNum, manual, autoStatus, eff };
+    }).filter(({ manual, autoStatus }) => {
+      if (forPreview) {
+        // Manually overridden entries stay visible in Preview regardless of flag filter
+        if (manual) return true;
+        return state.selectedBlFlags.size > 0 && state.selectedBlFlags.has(autoStatus);
+      }
+      // TV Dashboard: hide manually overridden entries until returned to Auto
+      if (manual) return false;
+      return state.selectedBlFlags.size > 0 && state.selectedBlFlags.has(autoStatus);
+    });
 
     wanted.sort((a, b) => {
+      const ma = a.manual ? 1 : 0;
+      const mb = b.manual ? 1 : 0;
+      if (ma !== mb) return ma - mb;
       const ra = a.eff === "awaiting_parts" ? 0 : 1;
       const rb = b.eff === "awaiting_parts" ? 0 : 1;
       if (ra !== rb) return ra - rb;
@@ -518,12 +560,13 @@
     if (!rows.length) return;
     const todayYmd = getTodayYmdChicago();
     const headers = [
-      "Task Number", "Status Flag", "Description", "Asset Description",
+      "Task Number", "Status Flag", "Mode", "Description", "Asset Description",
       "Sublocation", "Promised By Date", "Task Type", "WO"
     ];
-    const data = rows.map(({ item, taskNum, eff }) => [
+    const data = rows.map(({ item, taskNum, manual, eff }) => [
       taskNum,
       pillMeta(eff).text,
+      manual ? "Manual (Hidden on TV)" : "Auto",
       item?.Description || item?.description || "",
       item?.["Asset Description"] || item?.assetDescription || "",
       item?.Sublocation || item?.subLocation || item?.sublocation || "",
@@ -562,19 +605,19 @@
     const deptEl = $("tvPreviewDeptLabel");
     if (deptEl) deptEl.textContent = deptLabel;
 
-    // Backlog Preview
+    // Backlog Preview (includes manually overridden items so user can see & return them to Auto)
     const blTitleEl = $("tvPvBacklogTitle");
     if (blTitleEl) blTitleEl.textContent = formatBacklogTitle();
-    const blRows = filterBacklogItems(state.backlogItems);
+    const blRows = filterBacklogItems(state.backlogItems, true);
     state.lastFilteredBacklog = blRows;
-    const blAttn = blRows.filter((w) => w.eff === "awaiting_parts").length;
+    const blAttn = blRows.filter((w) => !w.manual && w.eff === "awaiting_parts").length;
     setCount("tvPvBacklogCount", blRows.length, blAttn > 0 ? "alert" : (blRows.length === 0 ? "ok" : ""));
     const blExportBtn = $("tvExportBacklogBtn");
     if (blExportBtn) blExportBtn.disabled = blRows.length === 0;
 
     const blBody = $("tvPvBacklogBody");
     if (blBody) {
-      if (state.selectedBlFlags.size === 0) {
+      if (!blRows.length && state.selectedBlFlags.size === 0) {
         blBody.innerHTML = `<div class="tv-empty">No backlog flags selected.</div>`;
       } else if (!blRows.length) {
         blBody.innerHTML = `<div class="tv-empty is-clear">No Matching Backlog Items</div>`;
@@ -593,16 +636,28 @@
                 </tr>
               </thead>
               <tbody>
-                ${blRows.map(({ item, taskNum, eff }) => {
-                  const pill = pillMeta(eff);
+                ${blRows.map(({ item, taskNum, manual, autoStatus }) => {
                   const desc = String(item?.Description || item?.description || "").trim() || "—";
                   const asset = String(item?.["Asset Description"] || item?.assetDescription || "").trim() || "—";
                   const subloc = String(item?.Sublocation || item?.subLocation || item?.sublocation || "").trim() || "—";
                   const pbd = String(item?.["Promised By Date"] || "").trim() || "—";
+                  const autoLabel = autoStatus ? `Auto (${pillMeta(autoStatus).text})` : "Auto";
+                  const optionsHtml = BACKLOG_STATUS_OPTIONS.map((opt) => {
+                    const text = opt.value === "" ? autoLabel : opt.label;
+                    const sel = manual === opt.value ? "selected" : "";
+                    return `<option value="${esc(opt.value)}" ${sel}>${esc(text)}</option>`;
+                  }).join("");
                   return `
-                    <tr>
+                    <tr class="${manual ? "is-manual" : ""}">
                       <td style="white-space:nowrap;font-weight:800;">#${esc(taskNum || "—")}</td>
-                      <td style="white-space:nowrap;"><span class="tv-pill ${pill.cls}">${esc(pill.text)}</span></td>
+                      <td style="white-space:nowrap;">
+                        <div class="tv-pvSelectWrap">
+                          <select class="tv-pvSelect ${manual ? "is-manual" : ""}" data-pv-task="${esc(taskNum)}" aria-label="Flag for task ${esc(taskNum)}">
+                            ${optionsHtml}
+                          </select>
+                          ${manual ? `<span class="tv-pvManualTag">Hidden on TV</span>` : ""}
+                        </div>
+                      </td>
                       <td>${esc(desc)}</td>
                       <td>${esc(asset)}</td>
                       <td style="white-space:nowrap;">${esc(subloc)}</td>
@@ -789,8 +844,8 @@
       return;
     }
 
-    const wanted = filterBacklogItems(items);
-    state.lastFilteredBacklog = wanted;
+    const wanted = filterBacklogItems(items, false);
+    if (!state.inPreview) state.lastFilteredBacklog = wanted;
 
     const attnCount = wanted.filter((w) => w.eff === "awaiting_parts").length;
     setCount("tvBacklogCount", wanted.length, attnCount > 0 ? "alert" : (wanted.length === 0 ? "ok" : ""));
@@ -1078,6 +1133,18 @@
     const exportPmBtn = $("tvExportPmBtn");
     if (exportPmBtn) {
       exportPmBtn.addEventListener("click", () => exportPmXls());
+    }
+
+    const pvBlBody = $("tvPvBacklogBody");
+    if (pvBlBody) {
+      pvBlBody.addEventListener("change", (e) => {
+        const sel = e.target.closest("select.tv-pvSelect[data-pv-task]");
+        if (!sel) return;
+        const taskNum = sel.getAttribute("data-pv-task");
+        saveManualStatus(taskNum, sel.value);
+        renderPreview();
+        renderBacklog(state.backlogItems);
+      });
     }
 
     // Days Since Last Recordable Incident number serves as the Back button to configuration
