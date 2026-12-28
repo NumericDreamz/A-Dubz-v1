@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  console.log("[A-Dubz Tier1TV] build 2026-12-28_01 loaded");
+  console.log("[A-Dubz Tier1TV] build 2026-12-28_02 loaded");
 
   const STATUS_KEY = "backlog_status_map_v1";
   const BRIEFING_KEY = "portal_tier1_briefing_v1";
@@ -743,7 +743,10 @@
   function renderNewTasks(items) {
     const inner = $("tvCurrentInner");
     if (!inner) return;
-    const list = Array.isArray(items) ? items : [];
+    const list = (Array.isArray(items) ? items : []).filter((it) => {
+      const subloc = String(it?.Sublocation || it?.subLocation || it?.sublocation || "").trim();
+      return matchesSelectedDepts(subloc);
+    });
     const statusMap = safeLoad(STATUS_KEY);
 
     setCount("tvCurrentCount", list.length, list.length === 0 ? "ok" : "");
