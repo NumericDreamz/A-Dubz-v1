@@ -1916,7 +1916,7 @@ var NewTasksSync = (function () {
         var allRows = Array.isArray(res.rows) ? res.rows : [];
         var chosen = allRows.filter(function (t) {
           if (EfpTaskHelpers.isClosedOrCanceled(t)) return false;
-          if (!EfpTaskHelpers.isReactiveNon200AreaCandidate(t)) return false;
+          if (!EfpTaskHelpers.isReactiveTaskBase(t)) return false;
           var o = (t && t.obj) ? t.obj : (t || {});
           var gp = o.gridproperties || {};
           var wo = gp.workorder || {};
